@@ -64,6 +64,8 @@ import {
   storedOutputShape,
   storedShipmentForm,
   updateStoredShipment,
+  addonProblem,
+  readServices,
 } from '../nshift/shipments.js';
 import {
   bookPickup,
@@ -404,9 +406,13 @@ export const NSHIFT_TOOLS: ToolDefinition[] = [
     handler: async (client, input) => {
       const rows = input.items as ShipmentInput[];
       const keys = rows.map(row => JSON.stringify(row));
+      // The services' addons are read once for the whole batch, and every row is checked against them before any is sent.
+      const services = rows.some(row => row.addons?.length) ? await readServices(client) : [];
       return runBatch(rows, {
         check: (row, index) => {
           if (!row.receiver && !row.receiverQuickId) return 'give the receiver, or receiverQuickId for a receiver in the address book';
+          const addons = addonProblem(services, row.serviceId, row.addons);
+          if (addons) return addons;
           const first = keys.indexOf(keys[index]!);
           return first < index ? `the same shipment as row ${first + 1}; give each shipment once` : undefined;
         },

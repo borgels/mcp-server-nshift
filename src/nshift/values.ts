@@ -78,10 +78,10 @@ export type AddressInput = z.infer<typeof address>;
  * before anything is sent (checkAddons in shipments.ts), so no tool can name who is paid or who pays.
  */
 export const addon = z.strictObject({
-  id: code(20).describe("The addon's code from list_carriers, e.g. NOTSMS, NOTEMAIL, PUPOPT, COD, INSU."),
-  amount: z.number().min(0).max(10_000_000).optional().describe('Amount the addon needs (insurance value, cash on delivery amount).'),
+  id: code(20).describe("The addon's code from list_carriers, e.g. NOTSMS, NOTEMAIL, PUPOPT, INSU. An addon that takes an account or a payer (such as cash on delivery to an account) is refused; add it in nShift Delivery."),
+  amount: z.number().min(0).max(10_000_000).optional().describe('Amount the addon needs, e.g. an insurance value.'),
   currencyCode: z.string().trim().regex(/^[A-Z]{3}$/).optional().describe('ISO 4217 currency of the amount.'),
-  reference: text(60).optional().describe('Payment reference for cash on delivery, or the reference the addon asks for.'),
+  reference: text(60).optional().describe('The reference the addon asks for.'),
   misc: text(200).optional().describe('The value the addon names misc, e.g. the mobile number of NOTSMS, the e-mail of NOTEMAIL or the age of AGECHK.'),
   email: z.string().trim().email().max(200).optional(),
   phone: text(30).optional(),

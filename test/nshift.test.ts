@@ -394,3 +394,29 @@ describe('carriers', () => {
     expect(text).not.toContain('"account"');
   });
 });
+
+describe('addons in a batch and in the flat service list', () => {
+  const flat = [{ id: 'P19', addons: [{ id: 'NOTSMS', values: [{ id: 'misc' }] }, { id: 'COD', values: [{ id: 'amount' }, { id: 'account' }] }] }];
+
+  it('checks every row of a batch against the services read once, before anything is sent', async () => {
+    const { gw, fetchImpl } = gateway({ [`GET ${BASE}/meta/lists/partners`]: { body: flat } });
+    const result = await gw.callTool('create_stored_shipments', {
+      items: [
+        { ...SHIPMENT, addons: [{ id: 'NOTSMS', misc: '+4512345678' }] },
+        { ...SHIPMENT, orderNo: '1043', addons: [{ id: 'COD', amount: 100, text1: 'SE3550000000054910000003' }] },
+        { ...SHIPMENT, orderNo: '1044', addons: [{ id: 'RPAY', misc: '123456' }] },
+      ],
+    });
+    expect(result.isError).toBe(true);
+    const text = texts(result).join(' ');
+    expect(text).toContain('account or a payer');
+    expect(text).toContain('no addon RPAY');
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('finds a service in a flat list, as in nShift\'s example', async () => {
+    const { gw } = gateway({ [`GET ${BASE}/meta/lists/partners`]: { body: flat }, [`POST ${BASE}/stored-shipments`]: { status: 201, body: { id: '9', status: 'READY' } } });
+    const result = await gw.callTool('create_stored_shipment', { ...SHIPMENT, addons: [{ id: 'NOTSMS', misc: '+4512345678' }] });
+    expect(result.isError).toBeUndefined();
+  });
+});

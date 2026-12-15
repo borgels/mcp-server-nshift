@@ -784,15 +784,34 @@ export class AddonRefusedError extends Error {
  */
 export async function checkAddons(client: UpstreamClient, serviceId: string | undefined, addons: ReadonlyArray<{ id: string }> | undefined) {
   if (!addons?.length) return;
-  const partners = array(await client.get('/meta/lists/partners', { language: 'en' }));
-  const service = partners.flatMap(p => array(object(p).services)).map(object).find(s => serviceId !== undefined && str(s.id) === serviceId);
-  if (!service) throw new AddonRefusedError(`nShift lists no service ${serviceId ?? ''} for the account, so its addons cannot be checked.`);
+  const problem = addonProblem(await readServices(client), serviceId, addons);
+  if (problem) throw new AddonRefusedError(problem);
+}
+
+/**
+ * The services nShift lists for the account, with their addons: under each carrier's `services`, or, as in nShift's
+ * own example, as a flat list of services.
+ */
+export async function readServices(client: UpstreamClient): Promise<Array<Record<string, unknown>>> {
+  const raw = array(await client.get('/meta/lists/partners', { language: 'en' })).map(object);
+  return raw.flatMap(entry => {
+    const services = array(entry.services);
+    return services.length > 0 ? services.map(object) : [entry];
+  });
+}
+
+/** Why the addons cannot be used on the service, or undefined when they can (see checkAddons). */
+export function addonProblem(services: ReadonlyArray<Record<string, unknown>>, serviceId: string | undefined, addons: ReadonlyArray<{ id: string }> | undefined): string | undefined {
+  if (!addons?.length) return undefined;
+  const service = services.find(s => serviceId !== undefined && str(s.id) === serviceId);
+  if (!service) return `nShift lists no service ${serviceId ?? ''} for the account, so its addons cannot be checked.`;
   const declared = new Map(array(service.addons).map(object).map(a => [str(a.id), array(a.values).map(v => str(object(v).id))] as const));
   for (const addon of addons) {
     const values = declared.get(addon.id);
-    if (!values) throw new AddonRefusedError(`the service has no addon ${addon.id} (list_carriers shows its addons).`);
+    if (!values) return `the service has no addon ${addon.id} (list_carriers shows its addons).`;
     if (values.some(v => v !== null && PAYMENT_ADDON_VALUES.has(v))) {
-      throw new AddonRefusedError(`the addon ${addon.id} takes an account or a payer, which no tool sets; add it to the shipment in nShift Delivery.`);
+      return `the addon ${addon.id} takes an account or a payer, which no tool sets; add it to the shipment in nShift Delivery.`;
     }
   }
+  return undefined;
 }
