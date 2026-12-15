@@ -12,7 +12,7 @@ Every tool is named `nshift_<name>` on the MCP server and `<name>` in the gatewa
 | `search_shipments` | Printed shipments (six months back), 50 per page: by order number, reference, shipment number, shipment id or parcel number, by status and period. |
 | `get_shipment` | One printed shipment. |
 | `list_recent_shipments` | The feed of newly printed shipments (`fetchId`). |
-| `get_shipping_overview` | Shipments in a period per service and carrier (shipments, parcels, returns, cancelled, delivered) and per status. |
+| `get_shipping_overview` | Shipments in a period per service and carrier (shipments, parcels, returns, cancelled, delivered) and per status, up to 1,000 shipments. |
 | `list_alerts` | Status events from the carriers (`fetchId`). |
 | `get_shipment_labels` | A shipment's documents as PDF files (fresh copies after the first hour). |
 | `list_stored_shipments`, `get_stored_shipment` | Stored shipments (drafts) and their problems. |
@@ -34,10 +34,11 @@ Every tool is named `nshift_<name>` on the MCP server and `<name>` in the gatewa
 | `send_stored_shipment` | Send a stored shipment to the carrier. | **yes** |
 | `create_shipment` | Create a shipment and send it to the carrier. | **yes** |
 | `create_return_shipment` | A return from the customer back to the company's own sender. | **yes** |
-| `delete_shipment` | Cancel a printed shipment the carrier has not had; its status is read right before. | no |
+| `cancel_shipment` | Cancel a printed shipment the carrier has not had: status printed, printed or shipped within 48 hours; read right before. | no |
 | `print_shipment` | Send a shipment's documents to a printer through nShift Print. | no |
 | `create_receiver`, `update_receiver` | The address book, without accounts. | no |
-| `add_to_consolidated_shipment`, `remove_from_consolidated_shipment` | Gather parcels to one receiver, or take a parcel group out, before it goes. | no |
+| `add_to_consolidated_shipment` | Gather parcels to one receiver before they go. When the service cannot be consolidated, nShift sends an ordinary shipment instead. | **yes** |
+| `remove_from_consolidated_shipment` | Take a parcel group (`partOrderNo`) out before it goes. | no |
 | `close_consolidated_shipment` | Close it and send it to the carrier (EDI). | **yes** |
 | `book_pickup` | Book a carrier pickup of printed shipments. | **yes** (a fee at some carriers) |
 
@@ -47,9 +48,10 @@ nShift holds no balance: sending a shipment buys freight on the company's own fr
 counts as a transaction in nShift. The tools marked above are `movesMoney: true` in the gateway catalog. For them:
 
 - **No one else gets paid, and no one else pays.** No input has a field for an account, a bank, an IBAN, a carrier
-  customer number, a freight payer or a return address other than the company's own sender. Cash on delivery is paid
-  to the account nShift Delivery has on the sender. Inputs are strict, so such a field is refused before anything is
-  sent.
+  customer number, a freight payer or a return address other than the company's own sender, and addons take no free
+  value fields (`misc`, `text1-4`) in which one could be given. Cash on delivery can only use what nShift Delivery
+  already has set up for the sender. Inputs are strict, so such a field is refused before anything is sent.
+  `list_carriers` does not show these addon values either.
 - **No repeats by accident.** The same change within 10 minutes is refused unless the call says `allowDuplicate: true`;
   an account makes at most 50 such changes per 10 minutes through one process (`nshiftMoneyGuards`).
 - **Drafts buy nothing.** A role can work with stored shipments only and leave sending to someone else, here or in nShift Delivery.
@@ -59,13 +61,16 @@ counts as a transaction in nShift. The tools marked above are `movesMoney: true`
 On purpose, because they are settings or administration and stay in nShift Delivery: API keys, onboarding,
 applications and terms, importing pickup points (`/agents`), serial numbers, delivery checkout configurations,
 changing or deleting senders, and the delivery checkout widget. Creating and closing waybills (UPS WorldEase,
-PostNord Denmark) and customs declarations are not in this version.
+PostNord Denmark), customs declarations, parcel dimensions and volume, labels and printing for consolidated
+shipments, printing manifests, deleting an open consolidated shipment and sending stored shipments in batch are not
+in this version.
 
 ## Units and feeds
 
 - Weight is in kg, as nShift's examples show. Length, width, height and volume are left out until their units are
   confirmed against a test account.
 - `list_recent_shipments`, `list_alerts` and `get_price_history` are nShift's feeds: give the `fetchId` of the last
-  answer to get what came after; `-1` (the default) starts from the current place. nShift asks for at most one call
+  answer to get what came after; `-1` (the default) starts from the current place, so the first call usually gives
+  nothing but a `fetchId`: they answer "what is new since", not questions about the past. nShift asks for at most one call
   per few minutes (`minDelayMs`). The server keeps no cursor of its own.
 - The shipment history goes six months back.

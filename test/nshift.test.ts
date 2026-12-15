@@ -34,13 +34,13 @@ function body(fetchImpl: { mock: { calls: unknown[][] } }, index = 0): Record<st
 describe('money', () => {
   it('marks exactly the changes that can cost money', () => {
     const money = nshiftToolCatalog.filter(entry => entry.movesMoney).map(entry => entry.name).sort();
-    expect(money).toEqual(['book_pickup', 'close_consolidated_shipment', 'create_return_shipment', 'create_shipment', 'send_stored_shipment']);
+    expect(money).toEqual(['add_to_consolidated_shipment', 'book_pickup', 'close_consolidated_shipment', 'create_return_shipment', 'create_shipment', 'send_stored_shipment']);
     for (const entry of nshiftToolCatalog) expect(entry.requiresConfirmation).toBe(entry.movesMoney);
   });
 
   it('has no input field that names an account, a bank or a carrier customer number', () => {
     const text = JSON.stringify(nshiftToolCatalog.map(entry => entry.inputSchema));
-    for (const field of ['"account"', '"accountType"', '"bank"', '"ibanAccount"', '"accounts"', '"custNo"', '"freightPayer"', '"returnPart"', '"senderPartners"']) {
+    for (const field of ['"account"', '"accountType"', '"bank"', '"ibanAccount"', '"accounts"', '"custNo"', '"freightPayer"', '"returnPart"', '"senderPartners"', '"misc"', '"text1"']) {
       expect(text, field).not.toContain(field);
     }
   });
@@ -62,7 +62,7 @@ describe('money', () => {
       sender: { quickId: '1' },
       receiver: { ...RECEIVER, country: 'DK' },
       service: { id: 'P19' },
-      parcels: [{ weight: 2.75, contents: 'Kaffe', copies: 1 }],
+      parcels: [{ weight: 2.75, contents: 'Kaffe', copies: 1, valuePerParcel: true }],
       orderNo: '1042',
     });
     expect(first.structuredContent).toMatchObject({ shipments: [{ id: '5666306', status: 'printed' }], prints: [{ printId: '10234441' }] });
@@ -117,21 +117,37 @@ describe('money', () => {
 });
 
 describe('deleting and cancelling', () => {
+  const recently = new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString();
+  const longAgo = new Date(Date.now() - 72 * 60 * 60 * 1000).toISOString();
+
   it('cancels only a printed shipment, read right before', async () => {
     const printed = gateway({
-      [`GET ${BASE}/shipments-history`]: { body: { shipments: [{ id: '42', status: 'PRINTED' }] } },
+      [`GET ${BASE}/shipments-history`]: { body: { shipments: [{ id: '42', status: 'PRINTED', printed: recently }] } },
       [`DELETE ${BASE}/shipments/42`]: { status: 200, body: null },
     });
-    const ok = await printed.gw.callTool('delete_shipment', { shipmentId: '42' });
+    const ok = await printed.gw.callTool('cancel_shipment', { shipmentId: '42' });
     expect(ok.isError).toBeUndefined();
     expect(printed.fetchImpl.mock.calls.map(call => (call[1] as RequestInit).method)).toEqual(['GET', 'DELETE']);
 
     for (const status of ['DISPATCHING', 'DELIVERED', 'CANCELLED']) {
-      const later = gateway({ [`GET ${BASE}/shipments-history`]: { body: { shipments: [{ id: '42', status }] } } });
-      const result = await later.gw.callTool('delete_shipment', { shipmentId: '42' });
+      const later = gateway({ [`GET ${BASE}/shipments-history`]: { body: { shipments: [{ id: '42', status, printed: recently }] } } });
+      const result = await later.gw.callTool('cancel_shipment', { shipmentId: '42' });
       expect(result.isError).toBe(true);
       expect(texts(result).join(' ')).toContain(status.toLowerCase());
       expect(later.fetchImpl).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('takes a shipment printed more than 48 hours ago, or with no print time, to be with the carrier', async () => {
+    for (const row of [{ printed: longAgo }, {}, { printed: longAgo, shipDate: recently }]) {
+      const old = gateway({ [`GET ${BASE}/shipments-history`]: { body: { shipments: [{ id: '42', status: 'PRINTED', ...row }] } } });
+      const result = await old.gw.callTool('cancel_shipment', { shipmentId: '42' });
+      if ('shipDate' in row) {
+        expect(old.fetchImpl).toHaveBeenCalledTimes(2);
+        continue;
+      }
+      expect(result.isError).toBe(true);
+      expect(old.fetchImpl).toHaveBeenCalledTimes(1);
     }
   });
 
@@ -293,5 +309,58 @@ describe('values', () => {
 
   it('removes accounts and carrier credentials at any depth', () => {
     expect(withoutSecrets({ a: [{ ediKey: 'k', ok: 1, Account: 'x' }], ibanAccount: {} })).toEqual({ a: [{ ok: 1 }] });
+  });
+});
+
+describe('consolidation', () => {
+  it('says so when nShift made an ordinary shipment instead, and guards against repeats', async () => {
+    const { gw, fetchImpl } = gateway({
+      [`POST ${BASE}/consolidated-shipments`]: { status: 201, body: [{ id: '77', status: 'PRINTED', consolidated: false, parcels: [{ parcelNo: '1', partOrderNo: 'A1' }] }] },
+    });
+    const input = { ...SHIPMENT, parcels: [{ weight: 1, partOrderNo: 'A1' }] };
+    const result = await gw.callTool('add_to_consolidated_shipment', input);
+    expect(result.isError).toBeUndefined();
+    expect((result.structuredContent as { note: string }).note).toContain('could not consolidate');
+    expect(result.structuredContent).toMatchObject({ shipments: [{ id: '77', parcels: [{ partOrderNo: 'A1' }] }] });
+    const shipment = body(fetchImpl).shipment as { options: unknown[]; parcels: unknown[] };
+    expect(shipment.options).toEqual([{ id: 'CONSOLIDATE' }]);
+    expect(shipment.parcels).toEqual([{ weight: 1, partOrderNo: 'A1', copies: 1, valuePerParcel: true }]);
+    expect((await gw.callTool('add_to_consolidated_shipment', input)).isError).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('says nothing goes to the carrier when nShift consolidated', async () => {
+    const { gw } = gateway({ [`POST ${BASE}/consolidated-shipments`]: { status: 201, body: [{ id: '78', consolidated: true }] } });
+    const result = await gw.callTool('add_to_consolidated_shipment', SHIPMENT);
+    expect((result.structuredContent as { note: string }).note).toContain('Nothing goes to the carrier');
+  });
+});
+
+describe('printing', () => {
+  it('sends one print job per copy, with no options nShift Print ignores', async () => {
+    const { gw, fetchImpl } = gateway({
+      [`GET ${BASE}/shipments/42/prints`]: { body: [{ id: '9', type: 'pdf', description: 'Label' }] },
+      [`POST ${BASE}/print/shipments/42/prints/9/printjobs`]: { status: 201, body: { id: 'j', status: 'queued' } },
+    });
+    const result = await gw.callTool('print_shipment', { shipmentId: '42', printerId: 3, copies: 2 });
+    expect(result.isError).toBeUndefined();
+    const posts = fetchImpl.mock.calls.filter(call => (call[1] as RequestInit).method === 'POST');
+    expect(posts).toHaveLength(2);
+    expect(JSON.parse(String((posts[0]?.[1] as RequestInit).body))).toEqual({ printerId: 3, contentType: 'pdf_uri' });
+  });
+});
+
+describe('carriers', () => {
+  it('hides the addon values that name who is paid or pays', async () => {
+    const { gw } = gateway({
+      [`GET ${BASE}/meta/lists/partners`]: {
+        body: [{ id: 'PLAB', description: 'PostNord', services: [{ id: 'P19', description: 'MyPack', supportsStatuses: false, addons: [{ id: 'COD', values: [{ id: 'amount' }, { id: 'account' }, { id: 'custNo' }] }] }] }],
+      },
+    });
+    const text = JSON.stringify((await gw.callTool('list_carriers', { carrier: 'PLAB' })).structuredContent);
+    expect(text).toContain('"amount"');
+    expect(text).toContain('"reportsStatuses":false');
+    expect(text).not.toContain('custNo');
+    expect(text).not.toContain('"account"');
   });
 });

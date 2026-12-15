@@ -69,7 +69,7 @@ export const zipcodeOutputShape = {
 };
 
 export async function lookupZipcode(client: UpstreamClient, input: { zipcode: string; country: string }) {
-  const raw = object(await client.get('/addresses/zipcodes', { zip: input.zipcode, country: input.country }));
+  const raw = object(await client.get('/addresses/zipcodes', { zip: input.zipcode, country: input.country, sanitize: 'false' }));
   return {
     zipcode: input.zipcode,
     country: input.country,

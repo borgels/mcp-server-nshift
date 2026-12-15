@@ -435,7 +435,7 @@ export const NSHIFT_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'nshift_delete_stored_shipment',
     title: 'Delete Stored Shipment (nShift)',
-    description: `Delete a stored shipment, a draft that has never been sent to a carrier. nShift is asked right before whether it is still a stored shipment; one that has been sent is a shipment and is not deleted (cancel it with delete_shipment instead). ${CONFIRM}`,
+    description: `Delete a stored shipment, a draft that has never been sent to a carrier. nShift is asked right before whether it is still a stored shipment; one that has been sent is a shipment and is not deleted (cancel it with cancel_shipment instead). ${CONFIRM}`,
     inputShape: { storedShipmentId },
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: false,
@@ -480,7 +480,7 @@ export const NSHIFT_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'nshift_create_return_shipment',
     title: 'Create Return Shipment (nShift)',
-    description: `Create a return shipment for a customer: the parcel goes from the customer (receiver) back to the company's own sender (senderQuickId), never to another address. Use a service that takes returns (list_carriers). The return label can be fetched with get_shipment_labels and sent to the customer. ${COSTS} ${CONFIRM}`,
+    description: `Create a return shipment for a customer: the parcel goes from the customer (receiver) back to the company's own sender (senderQuickId), never to another address. Use the carrier's return service; nShift refuses a service that takes no returns. The return label can be fetched with get_shipment_labels and sent to the customer. ${COSTS} ${CONFIRM}`,
     inputShape: { ...shipmentShape, labelMedia, allowDuplicate },
     outputShape: createdOutputShape,
     annotations: WRITE_TOOL_ANNOTATIONS,
@@ -493,9 +493,9 @@ export const NSHIFT_TOOLS: ToolDefinition[] = [
     handler: async (client, input) => createReturnShipment(client, input as never),
   }),
   defineTool({
-    name: 'nshift_delete_shipment',
+    name: 'nshift_cancel_shipment',
     title: 'Cancel Shipment (nShift)',
-    description: `Cancel a printed shipment the carrier has not had yet. Its status is read right before: only a shipment with status printed is cancelled; one that is dispatching, on its way, delivered, returned or already cancelled is refused. nShift marks it cancelled and sends a cancel message to carriers that take one; labels already printed must not be used. ${CONFIRM}`,
+    description: `Cancel a printed shipment the carrier has not had yet. Its status is read right before: only a shipment with status printed, printed or shipped within the last 48 hours, is cancelled; one that is dispatching, on its way, delivered, returned, already cancelled or older is refused, because not every carrier reports statuses. nShift marks it cancelled and sends a cancel message to carriers that take one; labels already printed must not be used. ${CONFIRM}`,
     inputShape: { shipmentId },
     outputShape: cancelOutputShape,
     annotations: WRITE_TOOL_ANNOTATIONS,
@@ -514,7 +514,7 @@ export const NSHIFT_TOOLS: ToolDefinition[] = [
       shipmentId,
       printerId: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).describe('The printer, from list_printers.'),
       labelMedia,
-      copies: z.number().int().min(1).max(10).optional().describe('Copies of each document. Default 1.'),
+      copies: z.number().int().min(1).max(5).optional().describe('Copies of each document, each sent as its own print job. Default 1.'),
     },
     annotations: APPEND_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
@@ -699,8 +699,8 @@ export const NSHIFT_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'nshift_add_to_consolidated_shipment',
     title: 'Add To Consolidated Shipment (nShift)',
-    description: `Add parcels to a consolidated shipment: nShift puts them on the open consolidated shipment with the same sender, receiver and service, or opens a new one. Labels for the parcels are made, but nothing goes to the carrier until close_consolidated_shipment. ${CONFIRM}`,
-    inputShape: { ...shipmentShape, labelMedia },
+    description: `Add parcels to a consolidated shipment: nShift puts them on the open consolidated shipment with the same sender, receiver and service, or opens a new one, and nothing goes to the carrier until close_consolidated_shipment. When the service cannot be consolidated, nShift makes an ordinary shipment instead, which is sent to the carrier and buys freight; the answer says so. Give each parcel group a partOrderNo to remove or close it apart later. The same call repeated within 10 minutes is refused unless allowDuplicate is true. ${CONFIRM}`,
+    inputShape: { ...shipmentShape, labelMedia, allowDuplicate },
     outputShape: { ...createdOutputShape },
     annotations: APPEND_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
@@ -708,6 +708,7 @@ export const NSHIFT_TOOLS: ToolDefinition[] = [
     upstream: [write('POST', '/consolidated-shipments')],
     // Gathering parcels is none of the business functions (src/functions.ts).
     functions: [],
+    movesMoney: true,
     handler: async (client, input) => addToConsolidatedShipment(client, input as never),
   }),
   defineTool({

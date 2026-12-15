@@ -65,7 +65,7 @@ const SHIPMENT_IN_FORM = {
   reference: 'Ordre 1042',
   serviceId: 'P19',
   parcelCount: 1,
-  parcels: [{ parcelNo: '00370730253564880051', returnParcelNo: null, reference: null }],
+  parcels: [{ parcelNo: '00370730253564880051', returnParcelNo: null, reference: null, partOrderNo: null }],
   sender: { name: 'Demo Lager ApS', zipcode: '5000', city: 'ODENSE C', country: 'DK', quickId: '1' },
   receiver: { name: 'Lise Jensen', zipcode: '8000', city: 'AARHUS C', country: 'DK', quickId: null },
   returnShipment: false,

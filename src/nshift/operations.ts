@@ -22,6 +22,8 @@ function serviceForm(value: unknown) {
     id: str(s.id),
     name: str(s.description) ?? str(s.uniqueDescription),
     pickupPoint: typeof s.isServicePoint === 'boolean' ? s.isServicePoint : undefined,
+    reportsStatuses: typeof s.supportsStatuses === 'boolean' ? s.supportsStatuses : undefined,
+    prices: typeof s.supportsPriceEnquiry === 'boolean' ? s.supportsPriceEnquiry : undefined,
     printSet: array(s.printSet).map(str).filter(Boolean),
     addons: array(s.addons)
       .slice(0, MAX_ADDONS_SHOWN)
@@ -30,11 +32,14 @@ function serviceForm(value: unknown) {
         // The values an addon takes, without the account fields: no tool can set them.
         const values = array(addon.values)
           .map(v => str(object(v).id))
-          .filter((v): v is string => v !== null && !['account', 'accountType', 'bank'].includes(v));
+          .filter((v): v is string => v !== null && !HIDDEN_ADDON_VALUES.has(v));
         return compact({ id: str(addon.id), name: str(addon.description), values: values.length ? values : undefined });
       }),
   });
 }
+
+/** Addon values no tool can set, and that are not shown: who is paid, who pays. */
+const HIDDEN_ADDON_VALUES = new Set(['account', 'accountType', 'bank', 'custNo', 'custNoIssuerCode']);
 
 /**
  * The carriers (partners) and services the account can use, with each service's addons. The routes nShift lists per
@@ -188,19 +193,20 @@ export async function printShipment(client: UpstreamClient, input: { shipmentId:
     fresh = true;
   }
   const jobs: Array<{ printId: string | null; description: string | null; printJobId: string | null; status: string | null; error: string | null }> = [];
+  // nShift Print takes no number of copies, so each copy is a print job of its own.
+  const copies = input.copies ?? 1;
   for (const entry of prints.slice(0, MAX_PRINTS)) {
     const print = object(entry);
     const printId = str(print.id);
     if (!printId) continue;
     const type = str(print.type);
-    try {
+    for (let copy = 0; copy < copies; copy += 1) try {
       const job = object(
         await client.post(
           `/print/shipments/${id}/prints/${encodePathParam(printId)}/printjobs`,
           compact({
             printerId: input.printerId,
             contentType: type === 'zpl' ? 'raw_uri' : 'pdf_uri',
-            options: input.copies && input.copies > 1 ? [{ key: 'copies', value: String(input.copies) }] : undefined,
           }),
         ),
       );

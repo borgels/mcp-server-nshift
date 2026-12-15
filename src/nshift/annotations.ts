@@ -25,7 +25,7 @@ export const APPEND_TOOL_ANNOTATIONS = {
   openWorldHint: true,
 } as const;
 
-/** Write tools that set a state (hold, resume): repeating them changes nothing more. */
+/** Write tools that set a state: repeating them changes nothing more. */
 export const STATE_TOOL_ANNOTATIONS = {
   readOnlyHint: false,
   destructiveHint: true,

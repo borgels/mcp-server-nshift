@@ -73,22 +73,17 @@ export type AddressInput = z.infer<typeof address>;
 
 /**
  * An addon (additional service) on a shipment: its code and the values it needs. There is no field for an account,
- * an account type, a bank or a carrier customer number: cash on delivery is paid to the account nShift Delivery has
- * on the sender, and no tool can name another.
+ * an account type, a bank or a carrier customer number, and no free value field (misc, text1-4) in which one could be
+ * given: no tool can name who is paid or who pays.
  */
 export const addon = z.strictObject({
   id: code(20).describe("The addon's code from list_carriers, e.g. NOTSMS, NOTEMAIL, PUPOPT, COD, INSU."),
   amount: z.number().min(0).max(10_000_000).optional().describe('Amount the addon needs (insurance value, cash on delivery amount).'),
   currencyCode: z.string().trim().regex(/^[A-Z]{3}$/).optional().describe('ISO 4217 currency of the amount.'),
   reference: text(60).optional().describe('Payment reference for cash on delivery, or the reference the addon asks for.'),
-  misc: text(200).optional().describe('The value the addon names misc, e.g. the phone number or e-mail of a notification.'),
-  email: z.string().trim().email().max(200).optional(),
-  phone: text(30).optional(),
-  sms: text(30).optional(),
-  text1: text(100).optional(),
-  text2: text(100).optional(),
-  text3: text(100).optional(),
-  text4: text(100).optional(),
+  email: z.string().trim().email().max(200).optional().describe('E-mail of a notification addon.'),
+  phone: text(30).optional().describe('Phone number of a notification addon.'),
+  sms: text(30).optional().describe('Mobile number of an SMS notification addon.'),
   date: date.optional(),
   timeFrom: time.optional(),
   timeTo: time.optional(),
@@ -102,6 +97,7 @@ export const parcel = z.strictObject({
   packageCode: code(20).optional().describe("The carrier's package type code, when the service asks for one (list_carriers)."),
   reference: text(60).optional().describe('Reference printed on this parcel.'),
   marking: text(60).optional(),
+  partOrderNo: text(60).optional().describe('Part order number of this parcel group, to remove or close it apart in a consolidated shipment.'),
 });
 
 /** An e-mail sent by nShift to the receiver when the shipment is printed (option ENOT). */
@@ -154,7 +150,8 @@ export function shipmentBody(input: ShipmentInput, options: { returnOnly?: boole
     receiver: input.receiver ? compact({ ...input.receiver }) : { quickId: input.receiverQuickId },
     agent: input.pickupPoint ? { quickId: input.pickupPoint } : undefined,
     service,
-    parcels: input.parcels.map(entry => compact({ ...entry, copies: entry.copies ?? 1 })),
+    // valuePerParcel: the weight given is that of one parcel, as the input says, not of all copies together.
+    parcels: input.parcels.map(entry => compact({ ...entry, copies: entry.copies ?? 1, valuePerParcel: true })),
     orderNo: input.orderNo,
     senderReference: input.senderReference,
     receiverReference: input.receiverReference,

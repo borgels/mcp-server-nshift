@@ -15,8 +15,8 @@ export const TRUNCATED_NOTE =
   'The answer was cut to fit: only the first rows are given. Narrow the filters (a shorter period, a search) to see the rest.';
 
 /**
- * An answer cut to MAX_ANSWER_CHARS: rows are dropped from the end of its first list (`items`, `shipments`,
- * `salesOrders`, `orders`), and `truncated: true` with a note is added. An answer that is still too large, or has no
+ * An answer cut to MAX_ANSWER_CHARS: rows are dropped from the end of its first list (`shipments`,
+ * `storedShipments`, `receivers` and the other lists named in LIST_KEYS), and `truncated: true` with a note is added. An answer that is still too large, or has no
  * such list, is replaced by a note: the call succeeded, and a narrower call gives the data.
  */
 export function capAnswer(data: unknown): unknown {

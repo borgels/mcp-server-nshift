@@ -29,7 +29,7 @@ export const connectionOutputShape = {
 };
 
 const MESSAGES: Record<ConnectionReason | 'ok', string> = {
-  ok: 'nShift accepted the API key, and the functions the everyday work needs are there.',
+  ok: 'nShift accepted the API key, and stored shipments, the address book and the shipment history can be used. Printing, prices and pickup points need their own functions; a tool that lacks one says so.',
   key_invalid:
     'nShift did not accept the API key: the id or the secret is wrong, or the key was deleted. Make a new key in nShift Delivery under Maintenance > API keys (type Web Services (REST)) and connect again.',
   functions_missing:

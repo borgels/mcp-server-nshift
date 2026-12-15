@@ -198,7 +198,7 @@ const SAMPLE_INPUTS: Record<string, GatewayJsonObject> = {
   send_stored_shipment: { storedShipmentId: '7' },
   create_shipment: SHIPMENT,
   create_return_shipment: SHIPMENT,
-  delete_shipment: { shipmentId: '42' },
+  cancel_shipment: { shipmentId: '42' },
   print_shipment: { shipmentId: '42', printerId: 3 },
   get_shipping_prices: { ...SHIPMENT, compareServiceIds: ['P15'] },
   get_price_history: {},
@@ -228,7 +228,7 @@ function nshiftLike() {
   return vi.fn(async (url: string, init?: RequestInit) => {
     const path = new URL(url).pathname.slice(new URL(BASE).pathname.length);
     const method = init?.method ?? 'GET';
-    if (path === '/shipments-history') return Response.json({ page: 0, totalPages: 1, shipments: [{ id: '42', status: 'PRINTED' }] });
+    if (path === '/shipments-history') return Response.json({ page: 0, totalPages: 1, shipments: [{ id: '42', status: 'PRINTED', printed: new Date().toISOString() }] });
     if (method === 'GET' && /^\/shipments\/[^/]+\/(pdfs|prints)$/.test(path)) return Response.json([{ id: '7', type: 'pdf', pdf: 'JVBERi0xLjQK' }]);
     if (/^\/stored-shipments$|^\/consolidated-shipments$|^\/meta\/lists\/partners$|^\/addresses\/agents$|^\/print\/printers$/.test(path) && method === 'GET') return Response.json([]);
     return Response.json({ id: '42', status: 'READY' });

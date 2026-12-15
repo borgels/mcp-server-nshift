@@ -14,7 +14,7 @@ A [Model Context Protocol](https://modelcontextprotocol.io) server for [nShift D
 The answers below are shortened. The shop, customers and numbers are made up.
 
 **"Where is order 1042?"**
-> Sent Monday with PostNord MyPack Collect, one parcel, 00370730253564880051. Delivered Wednesday. No stored shipments are waiting.
+> Sent Monday with PostNord MyPack Collect, one parcel, 00370730253564880051. Its status is delivered. No stored shipments are waiting.
 
 Uses `nshift_find_order`.
 
@@ -34,7 +34,7 @@ Uses `nshift_find_pickup_points` and `nshift_create_stored_shipments`.
 Uses `nshift_get_shipping_prices`.
 
 **"How many shipments did we send per carrier last month?"**
-> 1,240 shipments: PostNord 612, GLS 431, DHL 152 and Bring 45. 38 returns, 6 cancelled.
+> 624 shipments: PostNord 306, GLS 215, DHL 76 and Bring 27. 19 returns, 3 cancelled.
 
 Uses `nshift_get_shipping_overview`.
 
@@ -52,7 +52,7 @@ Sending to a carrier buys freight; see [Money](docs/tools.md#money). Every tool,
 
 ## Quick start
 
-Requires Node.js 22 or later and an API key from nShift Delivery: under *Maintenance > API keys*, make a key of type **Web Services (REST)**, optionally limited to a profile group. It has an id and a secret. Each part of the API is a function (license key) on the account; `nshift_check_connection` says which are missing.
+Requires Node.js 22 or later and an API key from nShift Delivery: under *Maintenance > API keys*, make a key of type **Web Services (REST)**, optionally limited to a profile group. It has an id and a secret. Each part of the API is a function (license key) on the account; `nshift_check_connection` checks the main ones, and a tool that lacks one says so.
 
 The server is not published on npm. Each release on GitHub carries the package as a tarball
 (`mcp-server-nshift-X.Y.Z.tgz`); install that, or build from source:
@@ -118,7 +118,7 @@ What is and is not guaranteed about the API key: [docs/security.md](docs/securit
 
 ## Similar servers and what we learned
 
-- **nShift Track MCP** (nShift's own, announced October 2026) is read-only and covers nShift Track: one shipment and its events, carrier volumes and exception rates over up to 13 months, returns against outbound, and late parcels. Login is with an nShift Portal account; its address and tool list are not public. It cannot book, print, price or prepare shipments, which is the everyday work in nShift Delivery, so this server covers Delivery and leaves carrier tracking analytics to Track. Its questions led to `get_shipping_overview`.
+- **nShift Track MCP** (nShift's own, announced October 2026) is read-only and covers nShift Track: one shipment and its events, carrier volumes and exception rates over up to 13 months, returns against outbound, and late parcels. Login is with an nShift Portal account; the announcement publishes no address or tool list. It cannot book, print, price or prepare shipments, which is the everyday work in nShift Delivery, so this server covers Delivery and leaves carrier tracking analytics to Track. Its questions led to `get_shipping_overview`, which counts up to 1,000 shipments over the six months the Delivery history keeps; for longer trends and exception rates, Track is the better tool.
 - **Community servers:** none found for nShift Delivery, Unifaun or Pacsoft on GitHub, npm, PyPI, glama.ai or mcp.so (December 2026). Two non-MCP integrations and nShift's own documentation gave the rest: documents are kept for one hour (so labels are made again on demand), prices carry no currency, a booking that times out must not be retried blindly (hence the repeat guard, and `find_order` to look first), the feeds are paced by `minDelay`, and missing functions (license keys) are named in plain words by the connection check.
 
 ## Development

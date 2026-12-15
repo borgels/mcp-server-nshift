@@ -7,11 +7,11 @@ import { fieldErrorsFrom, fieldErrorsText, MAX_BODY_BYTES, type FieldError } fro
 export interface NshiftClientOptions {
   /** API user (the user name of the API credential). When omitted, read from NSHIFT_API_KEY_ID in `credentialEnv`. */
   apiKeyId?: string;
-  /** API key (the password of the API credential). When omitted, read from NSHIFT_API_KEY_SECRET in `credentialEnv`. */
+  /** The secret of the API key. When omitted, read from NSHIFT_API_KEY_SECRET in `credentialEnv`. */
   apiKeySecret?: string;
   /**
    * API base URL. When omitted, read from NSHIFT_BASE_URL in `credentialEnv`, else the production API
-   * (DEFAULT_BASE_URL). The sandbox is SANDBOX_BASE_URL.
+   * (DEFAULT_BASE_URL), which test accounts use as well.
    */
   baseUrl?: string;
   /**

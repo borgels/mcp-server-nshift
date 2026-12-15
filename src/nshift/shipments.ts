@@ -48,7 +48,14 @@ export const shipmentSummary = z.strictObject({
   serviceId: z.string().nullable(),
   parcelCount: z.number().nullable(),
   parcels: z
-    .array(z.strictObject({ parcelNo: z.string().nullable().describe('Tracking number of the parcel.'), returnParcelNo: z.string().nullable(), reference: z.string().nullable() }))
+    .array(
+      z.strictObject({
+        parcelNo: z.string().nullable().describe('Tracking number of the parcel.'),
+        returnParcelNo: z.string().nullable(),
+        reference: z.string().nullable(),
+        partOrderNo: z.string().nullable().describe('Part order number of the parcel group in a consolidated shipment.'),
+      }),
+    )
     .describe('The parcels and their tracking numbers.'),
   sender: party,
   receiver: party,
@@ -89,7 +96,7 @@ export function shipmentForm(value: unknown): ShipmentSummary {
       .slice(0, MAX_PARCELS_SHOWN)
       .map(entry => {
         const p = object(entry);
-        return { parcelNo: str(p.parcelNo), returnParcelNo: str(p.returnParcelNo), reference: str(p.reference) };
+        return { parcelNo: str(p.parcelNo), returnParcelNo: str(p.returnParcelNo), reference: str(p.reference), partOrderNo: str(p.partOrderNo) };
       }),
     sender: partyForm(record, 'snd'),
     receiver: partyForm(record, 'rcv'),
@@ -349,8 +356,14 @@ export async function shippingOverview(client: UpstreamClient, input: { dateFrom
   for (let pageNo = 1; ; pageNo += 1) {
     const result = await searchShipments(client, { page: pageNo, dateType, dateFrom: input.dateFrom, dateTo: input.dateTo, timeZone: input.timeZone });
     rows.push(...result.shipments);
-    const total = result.totalPages ?? 0;
-    if (pageNo >= total || result.shipments.length === 0) break;
+    const total = result.totalPages;
+    if (result.shipments.length === 0) break;
+    if (total === null) {
+      // Without a page count, a full page may have more after it.
+      if (result.shipments.length >= 50) complete = false;
+      break;
+    }
+    if (pageNo >= total) break;
     if (pageNo >= MAX_OVERVIEW_PAGES) {
       complete = false;
       break;
@@ -385,7 +398,7 @@ export async function shippingOverview(client: UpstreamClient, input: { dateFrom
     byService: [...byService.values()].sort((a, b) => b.shipments - a.shipments),
     byStatus: [...byStatus.entries()].map(([status, shipments]) => ({ status, shipments })).sort((a, b) => b.shipments - a.shipments),
     complete,
-    note: 'Counted from the shipment history, which goes six months back. nShift Delivery gives no weight in the history; ask get_price_history for freight costs.',
+    note: 'Counted from the shipment history, which goes six months back. nShift Delivery gives no weight or freight cost in the history.',
     failures,
   };
 }
@@ -675,6 +688,13 @@ export async function sendStoredShipment(client: UpstreamClient, input: { stored
 /** Statuses a shipment can be cancelled in: printed, and not yet handed to or scanned by the carrier. */
 const CANCELLABLE = new Set(['printed']);
 
+/**
+ * How long after printing a shipment can still be cancelled. Not every service reports statuses, so a shipment the
+ * carrier has long had may still be "printed"; one printed more than 48 hours ago, or shipped on an earlier day than
+ * that, is taken to be with the carrier.
+ */
+export const CANCEL_WINDOW_MS = 48 * 60 * 60 * 1000;
+
 /** Thrown when a shipment cannot be cancelled; nothing was changed. */
 export class NotCancellableError extends Error {
   constructor(reason: string) {
@@ -699,6 +719,13 @@ export async function cancelShipment(client: UpstreamClient, input: { shipmentId
   if (!shipment.status || !CANCELLABLE.has(shipment.status)) {
     throw new NotCancellableError(`the shipment is ${shipment.status ?? 'in an unknown state'}; only a printed shipment the carrier has not had yet can be cancelled.`);
   }
+  const printedAt = shipment.printed ? Date.parse(shipment.printed) : Number.NaN;
+  if (!Number.isFinite(printedAt)) throw new NotCancellableError('nShift gives no time the shipment was printed, so it cannot be told whether the carrier has it.');
+  const shipAt = shipment.shipDate ? Date.parse(shipment.shipDate) : Number.NaN;
+  const latest = Number.isFinite(shipAt) ? Math.max(printedAt, shipAt) : printedAt;
+  if (Date.now() - latest > CANCEL_WINDOW_MS) {
+    throw new NotCancellableError('the shipment was printed more than 48 hours ago and is taken to be with the carrier (not every carrier reports statuses). Cancel it in nShift Delivery or with the carrier if it was never handed over.');
+  }
   await client.delete(`/shipments/${encodePathParam(input.shipmentId)}`);
   return {
     cancelled: true as const,
@@ -713,7 +740,18 @@ export { MAX_SHIPMENTS_PER_CALL };
  * Add parcels to a consolidated shipment: nShift puts them on the open consolidated shipment with the same sender,
  * receiver and service, or opens a new one. Nothing goes to the carrier until the consolidated shipment is closed.
  */
-export async function addToConsolidatedShipment(client: UpstreamClient, input: ShipmentInput & { labelMedia?: string }) {
-  const raw = await client.post('/consolidated-shipments', { printConfig: printConfig(input.labelMedia), shipment: shipmentBody(input, { consolidate: true }) });
-  return { ...createdAnswerForm(raw), note: 'Added to a consolidated shipment. Nothing goes to the carrier until close_consolidated_shipment.' };
+export async function addToConsolidatedShipment(client: UpstreamClient, input: ShipmentInput & { labelMedia?: string; allowDuplicate?: true }) {
+  const body = { printConfig: printConfig(input.labelMedia), shipment: shipmentBody(input, { consolidate: true }) };
+  // Guarded like a shipment: nShift makes an ordinary shipment, sent to the carrier, when the service cannot be
+  // consolidated (the answer's consolidated flag says which).
+  const raw = await guarded(client, shipmentParts(input, 'consolidate'), 'these parcels', input.allowDuplicate, () => client.post('/consolidated-shipments', body));
+  const answer = createdAnswerForm(raw);
+  const sent = answer.shipments.filter(s => s.consolidated !== true);
+  return {
+    ...answer,
+    note:
+      sent.length === 0
+        ? 'Added to a consolidated shipment. Nothing goes to the carrier until close_consolidated_shipment.'
+        : `nShift could not consolidate ${sent.length === answer.shipments.length ? 'these parcels' : `${sent.length} of the shipments`} and made ordinary shipments instead, which are sent to the carrier: ${sent.map(s => s.id ?? '?').join(', ')}. Cancel them with cancel_shipment if they should not go.`,
+  };
 }
