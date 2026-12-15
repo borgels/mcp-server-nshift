@@ -1,8 +1,8 @@
 {
-  "name": "mcp-server-example",
-  "version": "0.8.1",
-  "mcpName": "io.github.borgels/mcp-server-example",
-  "description": "Unofficial MCP server for the Example API.",
+  "name": "mcp-server-nshift",
+  "version": "0.1.0",
+  "mcpName": "io.github.borgels/mcp-server-nshift",
+  "description": "Unofficial MCP server for nShift Delivery (formerly Unifaun Online): shipments, labels, stored shipments, prices, pickup points, pickups, printing.",
   "type": "module",
   "main": "./dist/transports/stdio.js",
   "exports": {
@@ -20,7 +20,7 @@
     ".env.example"
   ],
   "bin": {
-    "mcp-server-example": "./dist/transports/stdio.js"
+    "mcp-server-nshift": "./dist/transports/stdio.js"
   },
   "scripts": {
     "build": "tsup src/transports/stdio.ts src/transports/http.ts src/gateway.ts --format esm --dts --clean --sourcemap",
@@ -33,22 +33,26 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/borgels/mcp-server-example.git"
+    "url": "git+https://github.com/borgels/mcp-server-nshift.git"
   },
   "keywords": [
     "mcp",
     "model-context-protocol",
-    "example"
+    "nshift",
+    "unifaun",
+    "shipping",
+    "labels",
+    "freight"
   ],
-  "author": "",
+  "author": "Borgels Services",
   "license": "FSL-1.1-ALv2",
   "engines": {
     "node": ">=22"
   },
   "bugs": {
-    "url": "https://github.com/borgels/mcp-server-example/issues"
+    "url": "https://github.com/borgels/mcp-server-nshift/issues"
   },
-  "homepage": "https://github.com/borgels/mcp-server-example#readme",
+  "homepage": "https://github.com/borgels/mcp-server-nshift#readme",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "zod": "^4.6.7"

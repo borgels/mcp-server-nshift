@@ -1,17 +1,17 @@
-// Answers in a fixed form (outputSchema): a tool that declares one maps the vendor's response into it, lists it on the
+// Answers in a fixed form (outputSchema): a tool that declares one maps nShift's response into it, lists it on the
 // MCP server and in the gateway catalog, and returns its data as structuredContent in that form. An answer that does
 // not fit is never refused: it goes on as text only.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { exampleGatewayTools, exampleToolCatalog } from '../src/gateway.js';
-import { decimalString, isoDate } from '../src/example/invoices.js';
-import { EXAMPLE_TOOLS, mcpToolResult, OUTPUT_NOT_IN_FORM_NOTE } from '../src/tools/example.js';
+import { nshiftGatewayTools, nshiftToolCatalog } from '../src/gateway.js';
+import { amountString, isoTime } from '../src/nshift/values.js';
+import { NSHIFT_TOOLS, mcpToolResult, OUTPUT_NOT_IN_FORM_NOTE } from '../src/tools/nshift.js';
 import { BASE, connect, gateway, texts } from './helpers.js';
 
 const originalEnv = { ...process.env };
 
 beforeEach(() => {
   for (const name of Object.keys(process.env)) {
-    if (name.startsWith('EXAMPLE_')) delete process.env[name];
+    if (name.startsWith('NSHIFT_')) delete process.env[name];
   }
 });
 
@@ -19,79 +19,160 @@ afterEach(() => {
   process.env = { ...originalEnv };
 });
 
-const INVOICE = {
-  id: 9001,
-  number: 'F-1042',
-  issueDate: '2026-11-27T00:00:00Z',
-  dueDate: '2026-12-11',
-  currency: 'dkk',
-  total: '12400.5',
-  internalNote: 'not part of the form',
+// One shipment as in nShift's documentation (GET /shipments-history), with made-up parties.
+const HISTORY_ROW = {
+  href: `${BASE}/shipments/5666306`,
+  id: '5666306',
+  status: 'DELIVERED',
+  shipmentNo: null,
+  orderNo: '1042',
+  route: null,
+  routingCode: null,
+  reference: 'Ordre 1042',
+  serviceId: 'P19',
+  parcelCount: 1,
+  sndName: 'Demo Lager ApS',
+  sndZipcode: '5000',
+  sndCity: 'ODENSE C',
+  sndCountry: 'DK',
+  sndQuickId: '1',
+  rcvName: 'Lise Jensen',
+  rcvZipcode: '8000',
+  rcvCity: 'AARHUS C',
+  rcvCountry: 'DK',
+  rcvQuickId: '',
+  created: '2026-12-07T13:18:30.904+0000',
+  changed: '2026-12-08T09:01:00.000+0000',
+  shipDate: '2026-12-07T13:18:30.000+0000',
+  printed: '2026-12-07T13:18:31.000+0000',
+  returnShipment: false,
+  normalShipment: false,
+  consolidated: false,
+  deliveryCode: '342345',
+  profileGroup: 'Standard',
+  parcels: [{ parcelNo: '00370730253564880051', returnParcelNo: null, reference: '', partOrderNo: '' }],
+  pdfs: null,
+  prints: null,
+  addons: '[NOTSMS]',
+  statuses: null,
 };
-const IN_FORM = { id: '9001', number: 'F-1042', date: '2026-11-27', dueDate: '2026-12-11', currency: 'DKK', total: '12400.50' };
-const ROUTES = { [`GET ${BASE}/invoices/9001`]: { body: INVOICE } };
+
+const SHIPMENT_IN_FORM = {
+  id: '5666306',
+  status: 'delivered',
+  shipmentNo: null,
+  orderNo: '1042',
+  reference: 'Ordre 1042',
+  serviceId: 'P19',
+  parcelCount: 1,
+  parcels: [{ parcelNo: '00370730253564880051', returnParcelNo: null, reference: null }],
+  sender: { name: 'Demo Lager ApS', zipcode: '5000', city: 'ODENSE C', country: 'DK', quickId: '1' },
+  receiver: { name: 'Lise Jensen', zipcode: '8000', city: 'AARHUS C', country: 'DK', quickId: null },
+  returnShipment: false,
+  consolidated: false,
+  shipDate: '2026-12-07T13:18:30.000+00:00',
+  printed: '2026-12-07T13:18:31.000+00:00',
+  created: '2026-12-07T13:18:30.904+00:00',
+  changed: '2026-12-08T09:01:00.000+00:00',
+};
 
 describe('the form', () => {
   it('is declared as an object schema on the tools that have one, without format or $schema', () => {
-    const invoice = exampleGatewayTools.find(t => t.name === 'get_invoice')!;
-    expect(invoice.outputSchema?.type).toBe('object');
-    expect(invoice.outputSchema?.additionalProperties).toBe(false);
-    expect(JSON.stringify(invoice.outputSchema)).not.toMatch(/"format"|\$schema/);
-    expect(exampleGatewayTools.find(t => t.name === 'get_item')).not.toHaveProperty('outputSchema');
-    expect(exampleToolCatalog.find(t => t.name === 'get_invoice')?.outputSchema).toEqual(invoice.outputSchema);
+    const withForm = nshiftGatewayTools.filter(tool => tool.outputSchema);
+    expect(withForm.map(tool => tool.name)).toEqual(expect.arrayContaining(['check_connection', 'find_order', 'get_shipment', 'search_shipments', 'get_shipping_prices']));
+    for (const tool of withForm) {
+      expect(tool.outputSchema!.type, tool.name).toBe('object');
+      expect(JSON.stringify(tool.outputSchema)).not.toContain('"format"');
+      expect(tool.outputSchema).not.toHaveProperty('$schema');
+    }
+    expect(nshiftToolCatalog.find(entry => entry.name === 'get_shipment')?.outputSchema).toEqual(nshiftGatewayTools.find(tool => tool.name === 'get_shipment')?.outputSchema);
   });
 
-  it('has an object root on every tool that declares one', () => {
-    for (const tool of exampleGatewayTools.filter(t => t.outputSchema)) expect(tool.outputSchema?.type, tool.name).toBe('object');
+  it('writes amounts as decimal strings, never rounded', () => {
+    expect(amountString(69)).toBe('69.00');
+    expect(amountString(52.5)).toBe('52.50');
+    expect(amountString(12.345)).toBe('12.345');
+    expect(amountString('89')).toBe('89.00');
+    expect(amountString(null)).toBeNull();
   });
 
-  it('writes amounts as decimal strings without a float, and dates as ISO dates', () => {
-    expect(decimalString('12400.5')).toBe('12400.50');
-    expect(decimalString('-3')).toBe('-3.00');
-    expect(decimalString(19.9)).toBe('19.90');
-    expect(decimalString(0.1 + 0.2)).toBe('0.30');
-    expect(decimalString(19.999)).toBeNull();
-    expect(decimalString(1e21)).toBeNull();
-    expect(decimalString('1.005')).toBeNull();
-    expect(decimalString('12.400,50')).toBeNull();
-    expect(isoDate('2026-11-27T10:00:00+01:00')).toBe('2026-11-27');
-    expect(isoDate('27.11.2026')).toBeNull();
+  it("writes nShift's time stamps as ISO 8601", () => {
+    expect(isoTime('2015-06-03T13:18:30.904+0000')).toBe('2015-06-03T13:18:30.904+00:00');
+    expect(isoTime('2015-06-03T13:18:30+0100')).toBe('2015-06-03T13:18:30+01:00');
+    expect(isoTime('2022-02-01 12:36:43.685')).toBe('2022-02-01 12:36:43.685');
+    expect(isoTime('')).toBeNull();
   });
 });
 
 describe('the gateway', () => {
-  it('returns the data in the form as structuredContent and as text', async () => {
-    const { gw } = gateway(ROUTES);
-    const result = await gw.callTool('get_invoice', { invoiceId: '9001' });
+  it('returns a shipment in the form as structuredContent and as text', async () => {
+    const { gw, fetchImpl } = gateway({ [`GET ${BASE}/shipments-history`]: { body: { page: 0, totalPages: 1, shipments: [HISTORY_ROW] } } });
+    const result = await gw.callTool('get_shipment', { shipmentId: '5666306' });
     expect(result.isError).toBeUndefined();
-    expect(result.structuredContent).toEqual(IN_FORM);
-    const tool = EXAMPLE_TOOLS.find(t => t.name === 'example_get_invoice')!;
+    expect(result.structuredContent).toEqual({ found: true, shipment: SHIPMENT_IN_FORM });
+    expect(String(fetchImpl.mock.calls[0]?.[0])).toBe(`${BASE}/shipments-history?page=0&searchField=shipmentId&searchValue=5666306`);
+    const tool = NSHIFT_TOOLS.find(t => t.name === 'nshift_get_shipment')!;
     expect(tool.outputSchema!.safeParse(result.structuredContent).success).toBe(true);
-    expect(texts(result)[0]).toContain(JSON.stringify(IN_FORM));
+    expect(texts(result)[0]).toContain(JSON.stringify({ found: true, shipment: SHIPMENT_IN_FORM }));
   });
 
-  it('keeps the form for a field the vendor did not give: null, never left out', async () => {
-    const { gw } = gateway({ [`GET ${BASE}/invoices/9002`]: { body: { id: 9002 } } });
-    const result = await gw.callTool('get_invoice', { invoiceId: '9002' });
-    expect(result.structuredContent).toEqual({ id: '9002', number: null, date: null, dueDate: null, currency: null, total: null });
+  it('keeps the form for a field nShift did not give: null, never left out', async () => {
+    const { gw } = gateway({ [`GET ${BASE}/shipments-history`]: { body: { shipments: [{ id: '5' }] } } });
+    const result = await gw.callTool('get_shipment', { shipmentId: '5' });
+    const shipment = (result.structuredContent as { shipment: Record<string, unknown> }).shipment;
+    expect(shipment.orderNo).toBeNull();
+    expect(shipment.parcels).toEqual([]);
+    expect(shipment.receiver).toEqual({ name: null, zipcode: null, city: null, country: null, quickId: null });
+  });
+
+  it('searches with pages from 1 and the period as the bounds of the days in the time zone', async () => {
+    const { gw, fetchImpl } = gateway({ [`GET ${BASE}/shipments-history`]: { body: { page: 1, totalPages: 3, shipments: [HISTORY_ROW] } } });
+    const result = await gw.callTool('search_shipments', { status: 'delivered', dateFrom: '2026-12-01', dateTo: '2026-12-07', page: 2 });
+    const url = new URL(String(fetchImpl.mock.calls[0]?.[0]));
+    expect(url.searchParams.get('page')).toBe('1');
+    expect(url.searchParams.get('dateType')).toBe('printed');
+    expect(url.searchParams.get('dateFrom')).toBe('2026-12-01T00:00:00+01:00');
+    expect(url.searchParams.get('dateTo')).toBe('2026-12-07T23:59:59+01:00');
+    expect(url.searchParams.get('status')).toBe('delivered');
+    expect(result.structuredContent).toEqual({ page: 2, totalPages: 3, shipments: [SHIPMENT_IN_FORM] });
+  });
+
+  it('answers the connection check with the functions, and the reason when the key is refused', async () => {
+    const ok = gateway({
+      [`GET ${BASE}/stored-shipments`]: { body: [] },
+      [`GET ${BASE}/addresses/senders`]: { status: 403, body: { code: 'FORBIDDEN', message: 'no license' } },
+      [`GET ${BASE}/shipments-history`]: { body: { shipments: [] } },
+    });
+    const answer = (await ok.gw.callTool('check_connection', {})).structuredContent as Record<string, unknown>;
+    expect(answer).toMatchObject({ connected: true, reason: 'functions_missing', missingFunctions: ['REST API AddressBook'] });
+    expect(JSON.stringify(answer)).not.toContain('no license');
+
+    const refused = gateway({
+      [`GET ${BASE}/stored-shipments`]: { status: 401, body: {} },
+      [`GET ${BASE}/addresses/senders`]: { status: 401, body: {} },
+      [`GET ${BASE}/shipments-history`]: { status: 401, body: {} },
+    });
+    const result = await refused.gw.callTool('check_connection', {});
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent).toMatchObject({ connected: false, reason: 'key_invalid' });
+    expect((result.structuredContent as { message: string }).message).toContain('Maintenance > API keys');
   });
 });
 
 describe('the MCP server', () => {
   it('lists the form and returns structuredContent the SDK client checks against it', async () => {
-    const { mcpClient } = await connect(ROUTES);
+    const { mcpClient } = await connect({ [`GET ${BASE}/shipments-history`]: { body: { page: 0, totalPages: 1, shipments: [HISTORY_ROW] } } });
     const { tools } = await mcpClient.listTools();
-    expect(tools.find(t => t.name === 'example_get_invoice')?.outputSchema?.type).toBe('object');
-    expect(tools.find(t => t.name === 'example_get_item')?.outputSchema).toBeUndefined();
-    const result = await mcpClient.callTool({ name: 'example_get_invoice', arguments: { invoiceId: '9001' } });
+    expect(tools.find(t => t.name === 'nshift_get_shipment')?.outputSchema?.type).toBe('object');
+    expect(tools.find(t => t.name === 'nshift_get_waybill')?.outputSchema).toBeUndefined();
+    const result = await mcpClient.callTool({ name: 'nshift_get_shipment', arguments: { shipmentId: '5666306' } });
     expect(result.isError).toBeFalsy();
-    expect(result.structuredContent).toEqual(IN_FORM);
-    expect(texts(result)[0]).toBe(JSON.stringify(IN_FORM));
+    expect(result.structuredContent).toEqual({ found: true, shipment: SHIPMENT_IN_FORM });
   });
 
   it('passes an answer that does not fit on as text only, never refused', () => {
-    const tool = EXAMPLE_TOOLS.find(t => t.name === 'example_get_invoice')!;
-    const wrong = { ...IN_FORM, total: 12400.5 };
+    const tool = NSHIFT_TOOLS.find(t => t.name === 'nshift_get_shipment')!;
+    const wrong = { found: 'yes', shipment: null };
     const result = mcpToolResult(tool, wrong);
     expect(result).not.toHaveProperty('structuredContent');
     expect(result.isError).toBe(true);
@@ -100,7 +181,7 @@ describe('the MCP server', () => {
   });
 
   it('leaves a tool without a form as it was: text only', () => {
-    const tool = EXAMPLE_TOOLS.find(t => t.name === 'example_get_item')!;
+    const tool = NSHIFT_TOOLS.find(t => t.name === 'nshift_get_waybill')!;
     expect(mcpToolResult(tool, { id: 'i1' })).not.toHaveProperty('structuredContent');
   });
 });

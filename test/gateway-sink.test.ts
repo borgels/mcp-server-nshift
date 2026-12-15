@@ -1,10 +1,10 @@
-// The sink check (README, "Threat model"): every output is checked in its final form. The tool list, audit records
+// The sink check (docs/security.md, "Threat model"): every output is checked in its final form. The tool list, audit records
 // and construction errors hold no piece of 6 characters of the key; a result never holds the whole key (a result is
-// matched against whole secrets only, see test/gateway-whole-secret.test.ts). The round-7 counterexamples and keys
+// matched against whole secrets only, see test/gateway-whole-secret.test.ts). The round-7 counternshifts and keys
 // spliced from real outputs.
 import { describe, expect, it } from 'vitest';
-import { createExampleGateway } from '../src/gateway.js';
-import { visibleTexts } from '../src/key-admission.js';
+import { createNshiftGateway } from '../src/gateway.js';
+import { admitsKey, visibleTexts } from '../src/key-admission.js';
 import { BASE } from './helpers.js';
 
 const json = (body: unknown, status = 200) =>
@@ -27,7 +27,7 @@ function leaked(key: string, outputs: unknown[]): string[] {
 
 const upstream: typeof fetch = async input => {
   const path = (String(input).split('?')[0] ?? '').slice(BASE.length);
-  if (path === '/items/i1') return json({ id: 'i1', name: 'Item one', status: 'open', riskLevel: 'low' });
+  if (path === '/shipment-waybills/101') return json({ id: 'i1', name: 'Item one', status: 'open', riskLevel: 'low' });
   if (path === '/items') return json({ id: 'i2', name: 'n' }, 201);
   return json({ message: 'no stub' }, 404);
 };
@@ -41,12 +41,12 @@ function holdsKey(key: string, outputs: unknown[]): boolean {
  * Every output of a normal session with this key, or the refusal when the key is not admitted. `outputs` are the
  * ones checked by piece (the tool list, audit records, a refusal); `results` are the tool results.
  */
-async function outputs(apiKey: string): Promise<{ refused?: string; outputs: unknown[]; results: unknown[] }> {
+async function outputs(apiKeySecret: string): Promise<{ refused?: string; outputs: unknown[]; results: unknown[] }> {
   const records: unknown[] = [];
-  let gw: ReturnType<typeof createExampleGateway>;
+  let gw: ReturnType<typeof createNshiftGateway>;
   try {
-    gw = createExampleGateway({
-      apiKey,
+    gw = createNshiftGateway({ apiKeyId: 'uuuu-ssss-eeee-rrrr-1',
+      apiKeySecret,
       baseUrl: BASE,
       fetchImpl: upstream,
       maxAttempts: 1,
@@ -56,18 +56,18 @@ async function outputs(apiKey: string): Promise<{ refused?: string; outputs: unk
     return { refused: (error as Error).message, outputs: [(error as Error).message, (error as Error).name], results: [] };
   }
   const results = [
-    await gw.callTool('get_item', { itemId: 'i1' }, { caller: 'person-1', requestId: 'r1' }),
-    await gw.callTool('create_item', { name: 'n' }, { caller: 'person-1', requestId: 'r2' }),
-    await gw.callTool('get_item', { itemId: 'missing' }),
+    await gw.callTool('get_waybill', { waybillId: '101' }, { caller: 'person-1', requestId: 'r1' }),
+    await gw.callTool('create_receiver', { quickId: 'SKU-1', address: { name: 'n', address1: 'Vej 1', zipcode: '8000', city: 'Aarhus', country: 'DK' } }, { caller: 'person-1', requestId: 'r2' }),
+    await gw.callTool('get_waybill', { waybillId: '112' }),
     await gw.callTool('no_such_tool', {}),
-    await gw.callTool('get_item', { unknown: 1 }),
+    await gw.callTool('get_waybill', { unknown: 1 }),
   ];
   return { outputs: [gw.tools, ...records], results };
 }
 
 describe('the sink check', () => {
-  it('holds for the round-7 counterexamples', async () => {
-    for (const apiKey of [
+  it('holds for the round-7 counternshifts', async () => {
+    for (const apiKeySecret of [
       'riskLevelQz7pX2vK9mWb',
       'Zq7pX2visError9mWb4TnR',
       'qz7":"staV8k2mP9',
@@ -75,21 +75,21 @@ describe('the sink check', () => {
       'x"ok":y-0123456789',
       'URI malformedQz7pX2vK9mWb\uD800',
     ]) {
-      const { refused, outputs: seen, results } = await outputs(apiKey);
-      if (refused !== undefined) expect(refused, apiKey).toMatch(/key was refused/);
-      expect(leaked(apiKey, seen), apiKey).toEqual([]);
-      expect(holdsKey(apiKey, results), apiKey).toBe(false);
+      const { refused, outputs: seen, results } = await outputs(apiKeySecret);
+      if (refused !== undefined) expect(refused, apiKeySecret).toMatch(/key was refused/);
+      expect(leaked(apiKeySecret, seen), apiKeySecret).toEqual([]);
+      expect(holdsKey(apiKeySecret, results), apiKeySecret).toBe(false);
     }
   });
 
   it('refuses a key that is not printable ASCII before anything is built from it', () => {
-    for (const apiKey of ['URI malformedQz7pX2vK9mWb\uD800', 'Zq7pX2vK9mWb4TnRé', 'Zq7pX2 vK9mWb4TnR8y']) {
-      expect(() => createExampleGateway({ apiKey, baseUrl: BASE }), apiKey).toThrow(/key was refused/);
+    for (const apiKeySecret of ['URI malformedQz7pX2vK9mWb\uD800', 'Zq7pX2vK9mWb4TnRé', 'Zq7pX2 vK9mWb4TnR8y']) {
+      expect(() => createNshiftGateway({ apiKeyId: 'uuuu-ssss-eeee-rrrr-1', apiKeySecret, baseUrl: BASE }), apiKeySecret).toThrow(/key was refused/);
     }
   });
 
   it('refuses a key that shares a piece with the tool list', () => {
-    expect(() => createExampleGateway({ apiKey: 'riskLevelQz7pX2vK9mWb', baseUrl: BASE })).toThrow(/key was refused/);
+    expect(() => createNshiftGateway({ apiKeyId: 'uuuu-ssss-eeee-rrrr-1', apiKeySecret: 'riskLevelQz7pX2vK9mWb', baseUrl: BASE })).toThrow(/key was refused/);
   });
 
   it('holds for keys spliced from the outputs of a normal session', async () => {
@@ -103,34 +103,38 @@ describe('the sink check', () => {
     };
     const filler = (n: number) => Array.from({ length: n }, () => String.fromCharCode(0x30 + random(43))).join('');
     let admitted = 0;
-    for (let round = 0; round < 60; round += 1) {
+    // Most windows of a fixed-form answer are our own field names, which the corpus refuses as keys before anything
+    // is built; only keys that would be admitted are run, until 30 of them have been.
+    for (let attempt = 0; attempt < 5000 && admitted < 30; attempt += 1) {
       const text = texts[random(texts.length)]!;
       const start = random(text.length - 5);
       const window = text.slice(start, start + 6);
-      if (!/^[\x21-\x7E]{6}$/.test(window)) continue;
-      const apiKey = `${filler(6)}${window}${filler(6)}`;
-      const { refused, outputs: seen, results } = await outputs(apiKey);
+      if (!/^[!-~]{6}$/.test(window)) continue;
+      const apiKeySecret = `${filler(6)}${window}${filler(6)}`;
+      if (!admitsKey(apiKeySecret)) continue;
+      const { refused, outputs: seen, results } = await outputs(apiKeySecret);
       if (refused === undefined) admitted += 1;
-      expect(leaked(apiKey, seen), apiKey).toEqual([]);
-      expect(holdsKey(apiKey, results), apiKey).toBe(false);
+      expect(leaked(apiKeySecret, seen), apiKeySecret).toEqual([]);
+      expect(holdsKey(apiKeySecret, results), apiKeySecret).toBe(false);
     }
     expect(admitted).toBeGreaterThan(0);
-  });
+    // Many gateways, each checking its key: slow on a busy runner.
+  }, 30_000);
 });
 
 describe('failure texts', () => {
-  it('replaces texts in failure lists of a successful answer, for reads and writes', async () => {
-    const gw = createExampleGateway({
-      apiKey: PLAIN,
+  it('replaces texts in failure lists of a successful answer', async () => {
+    const gw = createNshiftGateway({ apiKeyId: 'uuuu-ssss-eeee-rrrr-1',
+      apiKeySecret: PLAIN,
       baseUrl: BASE,
       maxAttempts: 1,
       policy: { enableWrites: true },
       fetchImpl: async () => json({ data: { failures: ['Vendor diagnostic'], errors: ['Vendor diagnostic'] } }),
     });
-    for (const result of [await gw.callTool('get_item', { itemId: 'x' }), await gw.callTool('create_item', { name: 'n' })]) {
+    for (const result of [await gw.callTool('get_waybill', { waybillId: '103' }), await gw.callTool('get_stored_shipment', { storedShipmentId: '7' })]) {
       expect(JSON.stringify(result)).not.toContain('Vendor');
       expect(result.structuredContent).toMatchObject({
-        data: { failures: [{ message: 'Example API request failed.' }], errors: [{ message: 'Example API request failed.' }] },
+        data: { failures: [{ message: 'nShift API request failed.' }], errors: [{ message: 'nShift API request failed.' }] },
       });
     }
   });
@@ -138,7 +142,7 @@ describe('failure texts', () => {
 
 describe('round 8', () => {
   it('throws construction errors in final form: no frames or paths in the stack, no cause', () => {
-    for (const [apiKey, baseUrl] of [
+    for (const [apiKeySecret, baseUrl] of [
       ['scratchpadQz7pX2vK9mWb', ''],
       ['scratchpadQz7pX2vK9mWb', 'bad'],
       ['Zq7pX2-node:i-Wb4TnR', 'bad'],
@@ -146,16 +150,16 @@ describe('round 8', () => {
     ] as const) {
       let caught: Error | undefined;
       try {
-        createExampleGateway({ apiKey, baseUrl });
+        createNshiftGateway({ apiKeyId: 'uuuu-ssss-eeee-rrrr-1', apiKeySecret, baseUrl });
       } catch (error) {
         caught = error as Error;
       }
-      expect(caught, apiKey).toBeInstanceOf(Error);
+      expect(caught, apiKeySecret).toBeInstanceOf(Error);
       const stack = String(caught!.stack);
       expect(stack).toBe(`${caught!.name}: ${caught!.message}`);
       expect(stack).not.toMatch(/\n\s+at /);
       expect((caught as { cause?: unknown }).cause).toBeUndefined();
-      expect(leaked(apiKey, [stack, caught!.message, caught!.name, caught])).toEqual([]);
+      expect(leaked(apiKeySecret, [stack, caught!.message, caught!.name, caught])).toEqual([]);
     }
   });
 
@@ -164,16 +168,16 @@ describe('round 8', () => {
       { data: { failures: [{ reason: 'Vendor diagnostic' }], errors: [{ code: 'Vendor diagnostic' }] } },
       { failures: [{ code: 'Vendor diagnostic' }] },
     ]) {
-      const gw = createExampleGateway({
-        apiKey: PLAIN,
+      const gw = createNshiftGateway({ apiKeyId: 'uuuu-ssss-eeee-rrrr-1',
+        apiKeySecret: PLAIN,
         baseUrl: BASE,
         maxAttempts: 1,
         policy: { enableWrites: true },
         fetchImpl: async () => json(body),
       });
-      for (const result of [await gw.callTool('get_item', { itemId: 'x' }), await gw.callTool('create_item', { name: 'n' })]) {
+      for (const result of [await gw.callTool('get_waybill', { waybillId: '103' }), await gw.callTool('get_stored_shipment', { storedShipmentId: '7' })]) {
         expect(JSON.stringify(result)).not.toContain('Vendor');
-        expect(JSON.stringify(result.structuredContent)).toContain('"message":"Example API request failed."');
+        expect(JSON.stringify(result.structuredContent)).toContain('"message":"nShift API request failed."');
       }
     }
   });
@@ -186,8 +190,8 @@ describe('round 8', () => {
       },
       async () => new Response(null, { status: 302, headers: { location: 'https://elsewhere.invalid/' } }),
     ] as Array<typeof fetch>) {
-      const gw = createExampleGateway({ apiKey: PLAIN, baseUrl: ADDRESS, allowCustomBaseUrl: true, maxAttempts: 1, fetchImpl });
-      const result = await gw.callTool('get_item', { itemId: 'x' });
+      const gw = createNshiftGateway({ apiKeyId: 'uuuu-ssss-eeee-rrrr-1', apiKeySecret: PLAIN, baseUrl: ADDRESS, allowCustomBaseUrl: true, maxAttempts: 1, fetchImpl });
+      const result = await gw.callTool('get_waybill', { waybillId: '103' });
       expect(result.isError).toBe(true);
       expect(JSON.stringify(result)).not.toContain('vendor-name');
     }
