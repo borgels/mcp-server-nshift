@@ -4,6 +4,7 @@ import { encodePathParam } from '../path-params.js';
 import type { UpstreamClient } from './client.js';
 import { guarded } from './guards.js';
 import { createdAnswerForm, shipmentForm, shipmentSummary } from './shipments.js';
+import { PAYMENT_ADDON_VALUES } from './shipments.js';
 import { array, compact, dateBound, num, object, printConfig, str, passthrough } from './values.js';
 
 /**
@@ -39,7 +40,7 @@ function serviceForm(value: unknown) {
 }
 
 /** Addon values no tool can set, and that are not shown: who is paid, who pays. */
-const HIDDEN_ADDON_VALUES = new Set(['account', 'accountType', 'bank', 'custNo', 'custNoIssuerCode']);
+const HIDDEN_ADDON_VALUES = PAYMENT_ADDON_VALUES;
 
 /**
  * The carriers (partners) and services the account can use, with each service's addons. The routes nShift lists per

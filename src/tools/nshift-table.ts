@@ -383,7 +383,7 @@ export const NSHIFT_TOOLS: ToolDefinition[] = [
     annotations: APPEND_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Created stored shipment.',
-    upstream: [write('POST', '/stored-shipments')],
+    upstream: [read('/meta/lists/partners'), write('POST', '/stored-shipments')],
     // Saving a draft is none of the business functions (src/functions.ts).
     functions: [],
     handler: async (client, input) => createStoredShipment(client, input as ShipmentInput),
@@ -397,7 +397,7 @@ export const NSHIFT_TOOLS: ToolDefinition[] = [
     annotations: APPEND_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Created stored shipments.',
-    upstream: [write('POST', '/stored-shipments')],
+    upstream: [read('/meta/lists/partners'), write('POST', '/stored-shipments')],
     batch: { maxItems: MAX_STORED_BATCH, itemLogFields: ['serviceId', 'senderQuickId'] },
     // Saving drafts is none of the business functions (src/functions.ts).
     functions: [],
@@ -427,7 +427,7 @@ export const NSHIFT_TOOLS: ToolDefinition[] = [
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Updated stored shipment.',
-    upstream: [read('/stored-shipments/{storedShipmentId}'), write('PUT', '/stored-shipments/{storedShipmentId}')],
+    upstream: [read('/meta/lists/partners'), read('/stored-shipments/{storedShipmentId}'), write('PUT', '/stored-shipments/{storedShipmentId}')],
     // Changing a draft is none of the business functions (src/functions.ts).
     functions: [],
     handler: async (client, input) => updateStoredShipment(client, input as never),
@@ -471,7 +471,7 @@ export const NSHIFT_TOOLS: ToolDefinition[] = [
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Created shipment.',
-    upstream: [write('POST', '/shipments')],
+    upstream: [read('/meta/lists/partners'), write('POST', '/shipments')],
     // Buying freight is none of the business functions (src/functions.ts).
     functions: [],
     movesMoney: true,
@@ -486,7 +486,7 @@ export const NSHIFT_TOOLS: ToolDefinition[] = [
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Created return shipment.',
-    upstream: [write('POST', '/shipments')],
+    upstream: [read('/meta/lists/partners'), write('POST', '/shipments')],
     // Buying freight is none of the business functions (src/functions.ts).
     functions: [],
     movesMoney: true,
@@ -705,7 +705,7 @@ export const NSHIFT_TOOLS: ToolDefinition[] = [
     annotations: APPEND_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Added to consolidated shipment.',
-    upstream: [write('POST', '/consolidated-shipments')],
+    upstream: [read('/meta/lists/partners'), write('POST', '/consolidated-shipments')],
     // Gathering parcels is none of the business functions (src/functions.ts).
     functions: [],
     movesMoney: true,

@@ -73,17 +73,23 @@ export type AddressInput = z.infer<typeof address>;
 
 /**
  * An addon (additional service) on a shipment: its code and the values it needs. There is no field for an account,
- * an account type, a bank or a carrier customer number, and no free value field (misc, text1-4) in which one could be
- * given: no tool can name who is paid or who pays.
+ * an account type, a bank or a carrier customer number. The free value fields (misc, text1-4) carry what the addon
+ * declares, e.g. the mobile number of NOTSMS in misc; an addon that declares a payment or payer value is refused
+ * before anything is sent (checkAddons in shipments.ts), so no tool can name who is paid or who pays.
  */
 export const addon = z.strictObject({
   id: code(20).describe("The addon's code from list_carriers, e.g. NOTSMS, NOTEMAIL, PUPOPT, COD, INSU."),
   amount: z.number().min(0).max(10_000_000).optional().describe('Amount the addon needs (insurance value, cash on delivery amount).'),
   currencyCode: z.string().trim().regex(/^[A-Z]{3}$/).optional().describe('ISO 4217 currency of the amount.'),
   reference: text(60).optional().describe('Payment reference for cash on delivery, or the reference the addon asks for.'),
-  email: z.string().trim().email().max(200).optional().describe('E-mail of a notification addon.'),
-  phone: text(30).optional().describe('Phone number of a notification addon.'),
-  sms: text(30).optional().describe('Mobile number of an SMS notification addon.'),
+  misc: text(200).optional().describe('The value the addon names misc, e.g. the mobile number of NOTSMS, the e-mail of NOTEMAIL or the age of AGECHK.'),
+  email: z.string().trim().email().max(200).optional(),
+  phone: text(30).optional(),
+  sms: text(30).optional(),
+  text1: text(100).optional(),
+  text2: text(100).optional(),
+  text3: text(100).optional(),
+  text4: text(100).optional(),
   date: date.optional(),
   timeFrom: time.optional(),
   timeTo: time.optional(),

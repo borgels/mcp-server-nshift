@@ -48,9 +48,10 @@ nShift holds no balance: sending a shipment buys freight on the company's own fr
 counts as a transaction in nShift. The tools marked above are `movesMoney: true` in the gateway catalog. For them:
 
 - **No one else gets paid, and no one else pays.** No input has a field for an account, a bank, an IBAN, a carrier
-  customer number, a freight payer or a return address other than the company's own sender, and addons take no free
-  value fields (`misc`, `text1-4`) in which one could be given. Cash on delivery can only use what nShift Delivery
-  already has set up for the sender. Inputs are strict, so such a field is refused before anything is sent.
+  customer number, a freight payer or a return address other than the company's own sender. Before a shipment with
+  addons is sent, the service's addons are read from nShift: an addon it does not have is refused, and so is one that
+  takes an account, a bank or a carrier customer number (cash on delivery to an account, say); such an addon is added
+  in nShift Delivery. Inputs are strict, so such a field is refused before anything is sent.
   `list_carriers` does not show these addon values either.
 - **No repeats by accident.** The same change within 10 minutes is refused unless the call says `allowDuplicate: true`;
   an account makes at most 50 such changes per 10 minutes through one process (`nshiftMoneyGuards`).

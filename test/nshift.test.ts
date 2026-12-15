@@ -40,9 +40,37 @@ describe('money', () => {
 
   it('has no input field that names an account, a bank or a carrier customer number', () => {
     const text = JSON.stringify(nshiftToolCatalog.map(entry => entry.inputSchema));
-    for (const field of ['"account"', '"accountType"', '"bank"', '"ibanAccount"', '"accounts"', '"custNo"', '"freightPayer"', '"returnPart"', '"senderPartners"', '"misc"', '"text1"']) {
+    for (const field of ['"account"', '"accountType"', '"bank"', '"ibanAccount"', '"accounts"', '"custNo"', '"freightPayer"', '"returnPart"', '"senderPartners"']) {
       expect(text, field).not.toContain(field);
     }
+  });
+
+  it('refuses an addon that declares an account or a payer, read right before, and sends one that does not', async () => {
+    const partners = [
+      {
+        id: 'PLAB',
+        services: [
+          {
+            id: 'P19',
+            addons: [
+              { id: 'NOTSMS', values: [{ id: 'misc' }] },
+              { id: 'COD', values: [{ id: 'amount' }, { id: 'account' }, { id: 'reference' }] },
+            ],
+          },
+        ],
+      },
+    ];
+    const { gw, fetchImpl } = gateway({ [`GET ${BASE}/meta/lists/partners`]: { body: partners }, [`POST ${BASE}/shipments`]: { status: 201, body: CREATED } });
+    const cod = await gw.callTool('create_shipment', { ...SHIPMENT, addons: [{ id: 'COD', amount: 100, reference: '1042' }] });
+    expect(cod.isError).toBe(true);
+    expect(texts(cod).join(' ')).toContain('account or a payer');
+    const unknown = await gw.callTool('create_shipment', { ...SHIPMENT, addons: [{ id: 'RPAY', misc: '123456' }] });
+    expect(unknown.isError).toBe(true);
+    expect(fetchImpl.mock.calls.every(call => (call[1] as RequestInit).method === 'GET')).toBe(true);
+    const sms = await gw.callTool('create_shipment', { ...SHIPMENT, addons: [{ id: 'NOTSMS', misc: '+4512345678' }] });
+    expect(sms.isError).toBeUndefined();
+    const sent = fetchImpl.mock.calls.find(call => (call[1] as RequestInit).method === 'POST')!;
+    expect(JSON.parse(String((sent[1] as RequestInit).body)).shipment.service.addons).toEqual([{ id: 'NOTSMS', misc: '+4512345678' }]);
   });
 
   it('refuses an addon with an account before anything is sent', async () => {
@@ -189,6 +217,8 @@ describe('stored shipments', () => {
       service: { id: 'P19', addons: [{ id: 'NOTSMS' }] },
       options: [{ id: 'OTHER' }, { id: 'ENOT', to: 'lise@example.com' }],
     });
+    await gw.callTool('update_stored_shipment', { storedShipmentId: '7', changes: { parcels: [{ copies: 3, weight: 2 }] } });
+    expect((body(fetchImpl, 3) as { parcels: unknown }).parcels).toEqual([{ copies: 3, weight: 2, valuePerParcel: true }]);
   });
 
   it('answers what nShift finds wrong with a stored shipment', async () => {

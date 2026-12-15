@@ -567,6 +567,7 @@ export async function getStoredShipment(client: UpstreamClient, input: { storedS
 export const storedOutputShape = { storedShipment: storedShipmentSummary };
 
 export async function createStoredShipment(client: UpstreamClient, input: ShipmentInput) {
+  await checkAddons(client, input.serviceId, input.addons);
   const raw = await client.post('/stored-shipments', shipmentBody(input));
   return { storedShipment: storedShipmentForm(raw) };
 }
@@ -582,6 +583,7 @@ export async function updateStoredShipment(client: UpstreamClient, input: { stor
   const path = `/stored-shipments/${encodePathParam(input.storedShipmentId)}`;
   const current = object(await client.get(path));
   const changes = input.changes;
+  if (changes.addons !== undefined) await checkAddons(client, changes.serviceId ?? str(object(current.service).id) ?? undefined, changes.addons);
   const next: Record<string, unknown> = { ...current };
   const service = { ...object(current.service) };
   if (changes.senderQuickId !== undefined) next.sender = { quickId: changes.senderQuickId };
@@ -591,7 +593,7 @@ export async function updateStoredShipment(client: UpstreamClient, input: { stor
   if (changes.serviceId !== undefined) service.id = changes.serviceId;
   if (changes.addons !== undefined) service.addons = changes.addons.map(entry => compact({ ...entry }));
   next.service = service;
-  if (changes.parcels !== undefined) next.parcels = changes.parcels.map(entry => compact({ ...entry, copies: entry.copies ?? 1 }));
+  if (changes.parcels !== undefined) next.parcels = changes.parcels.map(entry => compact({ ...entry, copies: entry.copies ?? 1, valuePerParcel: true }));
   for (const field of ['orderNo', 'senderReference', 'receiverReference', 'goodsDescription', 'deliveryInstruction', 'shipDate'] as const) {
     if (changes[field] !== undefined) next[field] = changes[field];
   }
@@ -657,11 +659,13 @@ export function createdAnswerForm(raw: unknown) {
 /** The parts of a shipment that make two calls the same booking. */
 function shipmentParts(input: ShipmentInput, kind: string): unknown[] {
   const receiver = input.receiver ? [input.receiver.name, input.receiver.zipcode, input.receiver.address1] : [input.receiverQuickId];
-  return [kind, input.serviceId, input.orderNo ?? '', input.senderReference ?? '', ...receiver, input.parcels.length];
+  const parcels = input.parcels.map(p => [p.partOrderNo ?? '', p.reference ?? '', p.copies ?? 1, p.weight ?? '']);
+  return [kind, input.serviceId, input.orderNo ?? '', input.senderReference ?? '', ...receiver, parcels];
 }
 
 export async function createShipment(client: UpstreamClient, input: ShipmentInput & { labelMedia?: string; allowDuplicate?: true }) {
   const body = { printConfig: printConfig(input.labelMedia), shipment: shipmentBody(input) };
+  await checkAddons(client, input.serviceId, input.addons);
   const raw = await guarded(client, shipmentParts(input, 'shipment'), 'this shipment', input.allowDuplicate, () => client.post('/shipments', body));
   return createdAnswerForm(raw);
 }
@@ -672,6 +676,7 @@ export async function createShipment(client: UpstreamClient, input: ShipmentInpu
  */
 export async function createReturnShipment(client: UpstreamClient, input: ShipmentInput & { labelMedia?: string; allowDuplicate?: true }) {
   const body = { printConfig: printConfig(input.labelMedia), shipment: shipmentBody(input, { returnOnly: true }) };
+  await checkAddons(client, input.serviceId, input.addons);
   const raw = await guarded(client, shipmentParts(input, 'return'), 'this return shipment', input.allowDuplicate, () => client.post('/shipments', body));
   return createdAnswerForm(raw);
 }
@@ -744,6 +749,7 @@ export async function addToConsolidatedShipment(client: UpstreamClient, input: S
   const body = { printConfig: printConfig(input.labelMedia), shipment: shipmentBody(input, { consolidate: true }) };
   // Guarded like a shipment: nShift makes an ordinary shipment, sent to the carrier, when the service cannot be
   // consolidated (the answer's consolidated flag says which).
+  await checkAddons(client, input.serviceId, input.addons);
   const raw = await guarded(client, shipmentParts(input, 'consolidate'), 'these parcels', input.allowDuplicate, () => client.post('/consolidated-shipments', body));
   const answer = createdAnswerForm(raw);
   const sent = answer.shipments.filter(s => s.consolidated !== true);
@@ -754,4 +760,39 @@ export async function addToConsolidatedShipment(client: UpstreamClient, input: S
         ? 'Added to a consolidated shipment. Nothing goes to the carrier until close_consolidated_shipment.'
         : `nShift could not consolidate ${sent.length === answer.shipments.length ? 'these parcels' : `${sent.length} of the shipments`} and made ordinary shipments instead, which are sent to the carrier: ${sent.map(s => s.id ?? '?').join(', ')}. Cancel them with cancel_shipment if they should not go.`,
   };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Addons
+
+/** Addon values that name who is paid or who pays: an addon that declares one is refused. */
+export const PAYMENT_ADDON_VALUES = new Set(['account', 'accountType', 'bank', 'custNo', 'custNoIssuerCode']);
+
+/** Thrown when an addon cannot be used through the tools; nothing was sent. */
+export class AddonRefusedError extends Error {
+  constructor(message: string) {
+    super(`Refused: ${message} Nothing was sent.`);
+    this.name = 'AddonRefusedError';
+  }
+}
+
+/**
+ * Check the addons of a shipment against what nShift declares for its service, read right before: an addon the
+ * service does not have is refused, and so is one whose declared values include an account, a bank or a carrier
+ * customer number (cash on delivery to an account, a payer's customer number). Such an addon is set up in nShift
+ * Delivery, never through a tool.
+ */
+export async function checkAddons(client: UpstreamClient, serviceId: string | undefined, addons: ReadonlyArray<{ id: string }> | undefined) {
+  if (!addons?.length) return;
+  const partners = array(await client.get('/meta/lists/partners', { language: 'en' }));
+  const service = partners.flatMap(p => array(object(p).services)).map(object).find(s => serviceId !== undefined && str(s.id) === serviceId);
+  if (!service) throw new AddonRefusedError(`nShift lists no service ${serviceId ?? ''} for the account, so its addons cannot be checked.`);
+  const declared = new Map(array(service.addons).map(object).map(a => [str(a.id), array(a.values).map(v => str(object(v).id))] as const));
+  for (const addon of addons) {
+    const values = declared.get(addon.id);
+    if (!values) throw new AddonRefusedError(`the service has no addon ${addon.id} (list_carriers shows its addons).`);
+    if (values.some(v => v !== null && PAYMENT_ADDON_VALUES.has(v))) {
+      throw new AddonRefusedError(`the addon ${addon.id} takes an account or a payer, which no tool sets; add it to the shipment in nShift Delivery.`);
+    }
+  }
 }
