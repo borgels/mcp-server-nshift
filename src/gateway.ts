@@ -1,13 +1,16 @@
 import { z } from 'zod/v4';
-import { UNTRUSTED_CONTENT_NOTE } from './example/annotations.js';
-import { ExampleClient, type ExampleClientOptions } from './example/client.js';
+import { MONEY_GUARDS } from './nshift/guards.js';
+import { splitFiles } from './nshift/files.js';
+import { UNTRUSTED_CONTENT_NOTE } from './nshift/annotations.js';
+import { DEFAULT_BASE_URL, NshiftClient, type NshiftClientOptions } from './nshift/client.js';
+export { DEFAULT_BASE_URL } from './nshift/client.js';
 import {
   isToolDisabled,
   resolveInstancePolicy,
   runInCallScope,
   TOOL_PREFIX,
   type InstancePolicy,
-} from './example/policy.js';
+} from './nshift/policy.js';
 import { ActAsRefusedError, actAsRefusalInForm, normaliseActAs, type ActAs, type ActAsRefusal } from './act-as.js';
 import { ConfigError } from './config-env.js';
 import { failureMetadata, formatUnknownError, redactDeep, SecretRedactor, vendorRequestId, type FailureMetadata, type Redactor } from './errors.js';
@@ -18,37 +21,37 @@ import { FUNCTIONS_VERSION, type FunctionId } from './functions.js';
 import {
   asBatchOutcome,
   auditRejectedCall,
-  EXAMPLE_TOOLS,
+  NSHIFT_TOOLS,
   executeTool,
   findTool,
   validateStartupConfig,
   type CallContext,
   type ToolDefinition,
   type UpstreamOperation,
-} from './tools/example.js';
+} from './tools/nshift.js';
 
 /**
  * Embeddable entry point (package export `./gateway`): an embedding host,
  * such as an MCP gateway that does its own per-user authorization, lists
  * `tools` and invokes `callTool`. Tool definitions, input validation,
  * instance policy and audit are shared with the MCP server in
- * src/tools/example.ts.
+ * src/tools/nshift.ts.
  *
- * Several gateway instances (for example one per tenant) can run in one
+ * Several gateway instances (for nshift one per tenant) can run in one
  * process. Each instance uses only the credentials passed to
- * createExampleGateway (never EXAMPLE_API_KEY or EXAMPLE_BASE_URL from the
+ * createNshiftGateway (never NSHIFT_API_KEY_SECRET or NSHIFT_BASE_URL from the
  * environment) and redacts errors with its own secrets only.
  *
  * Instance policy (writes, disabled tools, audit) comes from the host when it
- * passes `policy`: that instance then reads none of EXAMPLE_ENABLE_WRITES,
- * EXAMPLE_DISABLED_TOOLS, EXAMPLE_AUDIT_LOG or EXAMPLE_ALLOW_CUSTOM_BASE_URL,
+ * passes `policy`: that instance then reads none of NSHIFT_ENABLE_WRITES,
+ * NSHIFT_DISABLED_TOOLS, NSHIFT_AUDIT_LOG or NSHIFT_ALLOW_CUSTOM_BASE_URL,
  * so two tenants in one process can have different settings. Without
  * `policy` the instance uses the environment, as the MCP server does. Limits
  * (timeouts, retries) are still read from the environment and apply to every
  * instance.
  */
 
-export type { AuditSink, InstancePolicy } from './example/policy.js';
+export type { AuditSink, InstancePolicy } from './nshift/policy.js';
 export { ACT_AS_REFUSALS, ACT_AS_TEXTS } from './act-as.js';
 export { MAX_BATCH_ITEMS } from './batch.js';
 export { FUNCTIONS, FUNCTIONS_VERSION, functionLabelProblems, isFunctionId } from './functions.js';
@@ -106,8 +109,19 @@ export interface GatewayToolDefinition {
  */
 export type GatewayFailure = FailureMetadata;
 
+/** A file attached to a result (a label or a document), as an MCP embedded resource with base64 content. */
+export interface GatewayFileContent {
+  type: 'resource';
+  resource: { uri: string; mimeType: string; blob: string };
+}
+
 export interface GatewayToolResult {
   content: Array<{ type: 'text'; text: string }>;
+  /**
+   * On a tool that answers files (labels, documents): one MCP embedded resource per file, which the host passes on
+   * after the text content. `structuredContent` then only names the files; the base64 is never in the text.
+   */
+  files?: GatewayFileContent[];
   structuredContent?: GatewayJsonValue;
   isError?: boolean;
   /** On an error result from the upstream API only: its HTTP status and request id (see GatewayFailure). */
@@ -155,13 +169,27 @@ export interface GatewayToolCatalogEntry {
    * (`broad`), false unless a tool declares it.
    */
   readonly broad: boolean;
+  /**
+   * True for a change that can cost money: sending a shipment to a carrier (buys freight on the company's freight
+   * agreement), closing a consolidated shipment and booking a pickup. No tool chooses who gets the money. Such a tool
+   * refuses the same change within 10 minutes unless the call says allowDuplicate (held per process: see
+   * nshiftMoneyGuards).
+   */
+  readonly movesMoney: boolean;
+  /** The same as movesMoney, under the name hosts built from the server template read. This server asks for no confirmation. */
+  readonly requiresConfirmation: boolean;
 }
 
-export interface ExampleGatewayOptions extends Omit<ExampleClientOptions, 'apiKey' | 'baseUrl' | 'credentialEnv'> {
-  /** API key of this instance. Required; never read from the environment. */
-  apiKey: string;
-  /** API base URL of this instance. Required; never read from the environment. */
-  baseUrl: string;
+export interface NshiftGatewayOptions extends Omit<NshiftClientOptions, 'apiKeyId' | 'apiKeySecret' | 'baseUrl' | 'credentialEnv'> {
+  /** The API key id of this instance (nShift Delivery > Maintenance > API keys). Required; never read from the environment. */
+  apiKeyId: string;
+  /** The API key secret of this instance. Required; never read from the environment. */
+  apiKeySecret: string;
+  /**
+   * API base URL of this instance: the production API (the default; test accounts use it too). Never read
+   * from the environment. Only hosts on api.unifaun.com are accepted unless allowCustomBaseUrl is set.
+   */
+  baseUrl?: string;
   /**
    * Instance policy from the host. When given, the instance reads no policy
    * or audit variables from the environment (see InstancePolicy). A host
@@ -228,107 +256,113 @@ function deepFreeze<T>(value: T): T {
 }
 
 /** All tools, as gateway definitions (names without the prefix). */
-export const exampleGatewayTools: GatewayToolDefinition[] = EXAMPLE_TOOLS.map(toGatewayDefinition);
+export const nshiftGatewayTools: GatewayToolDefinition[] = NSHIFT_TOOLS.map(toGatewayDefinition);
 
 /**
  * The tool catalog: every tool with its gateway definition and the upstream
  * requests it may make. Generated from the same tool table as the MCP server
- * and `exampleGatewayTools`, and deeply frozen. Hosts can use it to build
+ * and `nshiftGatewayTools`, and deeply frozen. Hosts can use it to build
  * their own permission model without creating a gateway instance.
  */
-export const exampleToolCatalog: readonly GatewayToolCatalogEntry[] = deepFreeze(
-  EXAMPLE_TOOLS.map(tool => ({
+export const nshiftToolCatalog: readonly GatewayToolCatalogEntry[] = deepFreeze(
+  NSHIFT_TOOLS.map(tool => ({
     ...toGatewayDefinition(tool),
     upstream: tool.upstream.map(operation => ({ ...operation })),
     broad: tool.broad === true,
+    movesMoney: tool.movesMoney === true,
+    requiresConfirmation: tool.movesMoney === true,
   })),
 );
 
 /**
  * What the server says about itself for a host that labels and checks tools: the version of the business function
  * list its tools are labelled against (src/functions.ts), and the vendor's API version when it is known (`"v2"`, a
- * date), so a host can see when either has changed. The Example API has no version of its own, so it is null here.
+ * date), so a host can see when either has changed. nShift Delivery's REST API is version 1 (/rs-extapi/v1).
  */
 export interface GatewayServerInfo {
   readonly functionsVersion: number;
   readonly vendorApi: string | null;
 }
 
-export const exampleServerInfo: GatewayServerInfo = Object.freeze({ functionsVersion: FUNCTIONS_VERSION, vendorApi: null });
+export const nshiftServerInfo: GatewayServerInfo = Object.freeze({ functionsVersion: FUNCTIONS_VERSION, vendorApi: 'rs-extapi/v1' });
 
-function requiredCredential(options: ExampleGatewayOptions, name: 'apiKey' | 'baseUrl'): string {
-  const value: unknown = (options as Partial<ExampleGatewayOptions> | undefined)?.[name];
+function requiredCredential(options: NshiftGatewayOptions, name: 'apiKeyId' | 'apiKeySecret' | 'baseUrl'): string {
+  const value: unknown = (options as Partial<NshiftGatewayOptions> | undefined)?.[name];
+  if (name === 'baseUrl' && value === undefined) return DEFAULT_BASE_URL;
   if (typeof value !== 'string' || value.trim() === '') {
     throw new ConfigError(
-      `createExampleGateway requires options.${name}. Embedded instances do not read credentials from the environment.`,
+      `createNshiftGateway requires options.${name}. Embedded instances do not read credentials from the environment.`,
     );
   }
   // Key admission (src/key-admission.ts): printable ASCII of 16 characters or more, sharing no piece with any text of
   // ours. Checked before anything is built from the key; the refusal is a fixed text that holds no piece of it.
-  if (name === 'apiKey' && !admitsKey(value.trim())) {
+  if ((name === 'apiKeySecret' || name === 'apiKeyId') && !admitsKey(value.trim())) {
     throw new ConfigError(keyRefusedText(value.trim()));
   }
   return value.trim();
 }
 
 /**
- * Create one gateway instance. `apiKey` and `baseUrl` are required and
- * are the only credentials the instance uses; a missing value fails here.
+ * Create one gateway instance. `apiKeyId` and `apiKeySecret` are required and are the only credentials the instance uses; a
+ * missing value fails here. `baseUrl` defaults to the production API.
  */
-export function createExampleGateway(options: ExampleGatewayOptions) {
-  let apiKey: string | undefined;
+export function createNshiftGateway(options: NshiftGatewayOptions) {
+  let apiKeySecret: string | undefined;
   let guard: Redactor | undefined;
   // What the host gave, admitted or not: every error is masked against it.
-  const given: unknown = (options as Partial<ExampleGatewayOptions> | undefined)?.apiKey;
-  const secrets = typeof given === 'string' ? [given, given.trim()] : [];
+  const givenSecret: unknown = (options as Partial<NshiftGatewayOptions> | undefined)?.apiKeySecret;
+  const givenKeyId: unknown = (options as Partial<NshiftGatewayOptions> | undefined)?.apiKeyId;
+  const secrets = [givenSecret, givenKeyId].flatMap(given => (typeof given === 'string' ? [given, given.trim()] : []));
   try {
     // Admission first, before a redactor is built from the key.
-    apiKey = requiredCredential(options, 'apiKey');
+    apiKeySecret = requiredCredential(options, 'apiKeySecret');
+    const apiKeyId = requiredCredential(options, 'apiKeyId');
     // Our own fixed texts, the tool list and a construction error are checked by piece (forRecords): none of them
     // holds text from a caller or from the system.
-    guard = new SecretRedactor().addSecret(apiKey).forRecords;
+    guard = new SecretRedactor().addSecret(apiKeySecret).addSecret(apiKeyId).forRecords;
     // The fixed outputs of the sink check (src/fallbacks.ts) must hold no piece of the key.
     if (leaksSecret(fixedOutputs(), guard)) {
-      throw new ConfigError(keyRefusedText(apiKey));
+      throw new ConfigError(keyRefusedText(apiKeySecret));
     }
-    const gateway = buildGateway(options, apiKey);
+    const gateway = buildGateway(options, apiKeyId, apiKeySecret);
     // The tool list leaves the gateway as it is: a key that shares a piece with it is refused.
     if (leaksSecret(gateway.tools, guard)) {
-      throw new ConfigError(keyRefusedText(apiKey));
+      throw new ConfigError(keyRefusedText(apiKeySecret));
     }
     return gateway;
   } catch (error) {
     const raw = error instanceof Error ? error.message : String(error);
     let message = raw;
-    if (guard && apiKey !== undefined) {
+    if (guard && apiKeySecret !== undefined) {
       // Redacted, then checked whole as the very last step: a message that still holds a piece of the key becomes
       // the fixed refusal.
       message = guard.redact(raw);
-      if (leaksSecret(message, guard)) message = keyRefusedText(apiKey);
+      if (leaksSecret(message, guard)) message = keyRefusedText(apiKeySecret);
     }
     // A fresh error in final form (src/key-admission.ts, sealedError): no cause, a stack without frames, and name,
     // message and stack masked against the key. Then the sink check on the finished object.
     const final = sealedError(error instanceof ConfigError ? new ConfigError(message) : new Error(message), ...secrets);
-    if (guard && apiKey !== undefined && leaksSecret(final, guard)) {
-      throw sealedError(new ConfigError(keyRefusedText(apiKey)), ...secrets);
+    if (guard && apiKeySecret !== undefined && leaksSecret(final, guard)) {
+      throw sealedError(new ConfigError(keyRefusedText(apiKeySecret)), ...secrets);
     }
     throw final;
   }
 }
 
-function buildGateway(options: ExampleGatewayOptions, apiKey: string) {
+function buildGateway(options: NshiftGatewayOptions, apiKeyId: string, apiKeySecret: string) {
   const baseUrl = requiredCredential(options, 'baseUrl');
   const { policy: hostPolicy, ...clientOptions } = options;
   const policy =
-    hostPolicy === undefined ? undefined : resolveInstancePolicy(hostPolicy, EXAMPLE_TOOLS.map(tool => tool.name));
+    hostPolicy === undefined ? undefined : resolveInstancePolicy(hostPolicy, NSHIFT_TOOLS.map(tool => tool.name));
   if (policy === undefined) {
     // In a scope of its own: a gateway created from inside another instance's call (its audit sink or its fetch)
     // validates against the environment, never against that instance's policy.
     runInCallScope({}, () => validateStartupConfig());
   }
-  const client = new ExampleClient({
+  const client = new NshiftClient({
     ...clientOptions,
-    apiKey,
+    apiKeyId,
+    apiKeySecret,
     baseUrl,
     credentialEnv: {},
     // Under a host's policy nothing is read from the environment, this switch included.
@@ -341,8 +375,8 @@ function buildGateway(options: ExampleGatewayOptions, apiKey: string) {
     runInCallScope({ ...(policy ? { policy } : {}), redactor, ...(actAs ? { actAs } : {}) }, work);
 
   return {
-    /** Tools enabled on this instance (the policy's or EXAMPLE_DISABLED_TOOLS' disabled tools are left out). */
-    tools: underPolicy(() => exampleGatewayTools.filter(tool => !isToolDisabled(tool.name))),
+    /** Tools enabled on this instance (the policy's or NSHIFT_DISABLED_TOOLS' disabled tools are left out). */
+    tools: underPolicy(() => nshiftGatewayTools.filter(tool => !isToolDisabled(tool.name))),
     callTool(toolName: string, input: GatewayJsonObject = {}, context?: GatewayCallContext): Promise<GatewayToolResult> {
       // The whole result, text and data (keys included, numbers by their string form), with this instance's secrets
       // redacted: upstream data can echo the key, and so can an error. Redacted first, as data and depth-limited, and
@@ -389,7 +423,7 @@ function buildGateway(options: ExampleGatewayOptions, apiKey: string) {
       const tool = name ? findTool(`${TOOL_PREFIX}${stripPrefix(name)}`) : undefined;
       if (!tool) {
         // Redacted before it is cut short: a cut key would no longer match the redactor.
-        const reason = `Unsupported Example gateway tool: ${redactor.redact(String(toolName)).slice(0, 100)}`;
+        const reason = `Unsupported nShift gateway tool: ${redactor.redact(String(toolName)).slice(0, 100)}`;
         await auditRejectedCall(String(toolName), input, reason, context);
         return errorResult(redactor.redact(reason));
       }
@@ -407,6 +441,9 @@ function buildGateway(options: ExampleGatewayOptions, apiKey: string) {
       const text = tool.returnsUpstreamContent ? `${summary} ${UNTRUSTED_CONTENT_NOTE}` : summary;
       // A batch in which every row certainly failed is an error, with its outcome per row kept for the host's log.
       if (batch && batchChangedNothing(batch)) return { ...jsonResult(text, data), isError: true };
+      // A file tool: the data names the files, and each file follows the text as a resource (src/nshift/files.ts).
+      const files = tool.fileAnswer ? splitFiles(data) : null;
+      if (files) return { ...jsonResult(text, files.data), files: files.blocks };
       return jsonResult(text, data);
     } catch (error) {
       if (error instanceof ActAsRefusedError) return actAsRefused(error.refusal);
@@ -426,8 +463,8 @@ function actAsRefused(refusal: ActAsRefusal): GatewayToolResult {
   return { ...errorResult(new ActAsRefusedError(refusal).message), actAsRefused: refusal };
 }
 
-/** One gateway instance, as returned by createExampleGateway. */
-export type ExampleGateway = ReturnType<typeof createExampleGateway>;
+/** One gateway instance, as returned by createNshiftGateway. */
+export type NshiftGateway = ReturnType<typeof createNshiftGateway>;
 
 /** The data as it came; callTool redacts it and only then copies it as JSON. */
 function jsonResult(text: string, structuredContent: unknown): GatewayToolResult {
@@ -475,3 +512,9 @@ function withFailureInForm(result: GatewayToolResult): GatewayToolResult {
   const requestId = vendorRequestId(failure.requestId);
   return { ...rest, failure: requestId === undefined ? { httpStatus: status } : { httpStatus: status, requestId } };
 }
+
+/**
+ * The guards this server holds on changes that can cost money, per process only: the repeat window and the changes an
+ * account may make per window. A host that runs several processes holds them across processes itself.
+ */
+export const nshiftMoneyGuards = MONEY_GUARDS;

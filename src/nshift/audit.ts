@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { accessSync, constants, statSync } from 'node:fs';
 import { appendFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { ExampleHttpError, formatUnknownError, redactDeep, redactSecrets, type Redactor, type SecretRedactor } from '../errors.js';
+import { NshiftHttpError, formatUnknownError, redactDeep, redactSecrets, type Redactor, type SecretRedactor } from '../errors.js';
 import { STDERR_WITHHELD, withheldAuditRecord } from '../fallbacks.js';
 import { leaksSecret } from '../key-admission.js';
 import { ConfigError, readEnvString } from '../config-env.js';
@@ -33,10 +33,10 @@ export function auditErrorSummary(
   error: unknown,
   redactor?: Redactor,
 ): { httpStatus?: number; message: string } {
-  if (error instanceof ExampleHttpError) {
+  if (error instanceof NshiftHttpError) {
     return {
       httpStatus: error.status,
-      message: `Example API request failed with HTTP ${error.status}`,
+      message: `nShift API request failed with HTTP ${error.status}`,
     };
   }
   const message = formatUnknownError(error, redactor);
@@ -50,12 +50,12 @@ export function newRequestId(): string {
 }
 
 /**
- * Startup check: when EXAMPLE_AUDIT_LOG is set, its directory must exist and
+ * Startup check: when NSHIFT_AUDIT_LOG is set, its directory must exist and
  * be writable (and the file, if it exists, writable), so a typo fails at
  * startup rather than refusing every write tool call later.
  */
 export function assertAuditLogWritable(): void {
-  const auditPath = readEnvString('EXAMPLE_AUDIT_LOG');
+  const auditPath = readEnvString('NSHIFT_AUDIT_LOG');
   if (!auditPath) {
     return;
   }
@@ -63,14 +63,14 @@ export function assertAuditLogWritable(): void {
     const existing = statSync(auditPath, { throwIfNoEntry: false });
     accessSync(existing ? auditPath : dirname(auditPath), constants.W_OK);
   } catch {
-    throw new ConfigError('EXAMPLE_AUDIT_LOG is not writable.');
+    throw new ConfigError('NSHIFT_AUDIT_LOG is not writable.');
   }
 }
 
 /**
- * Append one JSON line to EXAMPLE_AUDIT_LOG (no-op when unset). Under a
+ * Append one JSON line to NSHIFT_AUDIT_LOG (no-op when unset). Under a
  * host's InstancePolicy the record goes to the policy's `audit` sink instead
- * (no-op without one), and EXAMPLE_AUDIT_LOG is not read.
+ * (no-op without one), and NSHIFT_AUDIT_LOG is not read.
  *
  * By default a failing audit sink is reported on stderr and does not change
  * the tool result: after a call has run, surfacing an error would invite a
@@ -85,7 +85,7 @@ export async function writeAuditEvent(
 ): Promise<void> {
   const hosted = currentInstancePolicy();
   const sink = hosted?.audit;
-  const auditPath = hosted ? undefined : readEnvString('EXAMPLE_AUDIT_LOG');
+  const auditPath = hosted ? undefined : readEnvString('NSHIFT_AUDIT_LOG');
   if (!sink && !auditPath) {
     return;
   }
@@ -127,11 +127,11 @@ export async function writeAuditEvent(
       // Details (path, OS error) go to stderr only, not to the caller.
       const tool = formatUnknownError(event.tool, redactor);
       // The whole line, prefix included, through the redactor and then the sink check.
-      stderrLine(redactSecrets(`[example-mcp] audit log write failed, refusing ${tool}: ${formatUnknownError(error, redactor)}`, redactor));
+      stderrLine(redactSecrets(`[nshift-mcp] audit log write failed, refusing ${tool}: ${formatUnknownError(error, redactor)}`, redactor));
       // The error goes back to the caller, so the tool's name in it has whole secrets removed only, as in a result.
       throw new Error(`Audit log is not writable on this instance; ${formatUnknownError(event.tool, own)} was not run.`);
     }
-    stderrLine(redactSecrets(`[example-mcp] audit log write failed: ${formatUnknownError(error, redactor)}`, redactor));
+    stderrLine(redactSecrets(`[nshift-mcp] audit log write failed: ${formatUnknownError(error, redactor)}`, redactor));
   }
 }
 
@@ -140,16 +140,30 @@ function errorFields(summary: ReturnType<typeof auditErrorSummary>) {
 }
 
 /** Identifier fields logged in clear text: they are opaque ids, not secrets. Extend per tool. */
-const ID_FIELDS = ['itemId'] as const;
+const ID_FIELDS = [
+  'shipmentId',
+  'storedShipmentId',
+  'consolidatedId',
+  'receiverId',
+  'bookingId',
+  'waybillId',
+  'manifestId',
+  'manifestType',
+  'printId',
+  'printerId',
+  'serviceId',
+  'senderQuickId',
+  'searchField',
+  'status',
+] as const;
 
-/** Free-text fields are hashed so user-written text does not land in the log. */
-const FREE_TEXT_FIELDS = ['name', 'query'] as const;
+/** Free-text fields: hashed in audit records. */
+const FREE_TEXT_FIELDS = ['orderNo', 'reference', 'searchValue', 'shipmentNo', 'parcelNo', 'quickId'] as const;
 
-/** Write payload objects: only their field names are logged. */
-const PAYLOAD_FIELDS = ['body', 'patch'] as const;
+/** Payload fields: recorded by field name only. */
+const PAYLOAD_FIELDS = ['receiver', 'parcels', 'addons', 'notifications', 'contact', 'changes', 'pickupPoint'] as const;
 
-/** Build the audit `target` for a tool input. Values not listed above are not logged. */
-export function auditTarget(input: unknown): Record<string, unknown> | undefined {
+export function auditTarget(input: unknown, _toolName?: string): Record<string, unknown> | undefined {
   if (!input || typeof input !== 'object') {
     return undefined;
   }

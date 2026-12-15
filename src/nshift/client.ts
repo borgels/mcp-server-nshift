@@ -1,24 +1,31 @@
+import { scryptSync } from 'node:crypto';
 import { ConfigError, readEnvBoolean, readEnvInteger, readEnvString, type Env } from '../config-env.js';
-import { ExampleHttpError, describeUrl, parseRetryAfterMs, requestIdFrom, SecretRedactor, UpstreamRedirectError } from '../errors.js';
+import { NshiftHttpError, describeUrl, parseRetryAfterMs, requestIdFrom, SecretRedactor, UpstreamRedirectError } from '../errors.js';
 import { USER_AGENT } from '../version.js';
+import { fieldErrorsFrom, fieldErrorsText, MAX_BODY_BYTES, type FieldError } from './field-errors.js';
 
-export interface ExampleClientOptions {
-  /** API key. When omitted, read from EXAMPLE_API_KEY in `credentialEnv`. */
-  apiKey?: string;
-  /** API base URL. When omitted, read from EXAMPLE_BASE_URL in `credentialEnv`. */
+export interface NshiftClientOptions {
+  /** API user (the user name of the API credential). When omitted, read from NSHIFT_API_KEY_ID in `credentialEnv`. */
+  apiKeyId?: string;
+  /** The secret of the API key. When omitted, read from NSHIFT_API_KEY_SECRET in `credentialEnv`. */
+  apiKeySecret?: string;
+  /**
+   * API base URL. When omitted, read from NSHIFT_BASE_URL in `credentialEnv`, else the production API
+   * (DEFAULT_BASE_URL), which test accounts use as well.
+   */
   baseUrl?: string;
   /**
-   * Where omitted credentials (apiKey, baseUrl) are read from. Defaults to
+   * Where omitted credentials (apiKeySecret, baseUrl) are read from. Defaults to
    * process.env for the standalone server. The gateway passes `{}`, so an
    * embedded instance only ever uses the credentials it was given.
    */
   credentialEnv?: Env;
   fetchImpl?: typeof fetch;
-  /** Per-attempt timeout covering headers and body (default 30 s, env EXAMPLE_TIMEOUT_MS). */
+  /** Per-attempt timeout covering headers and body (default 30 s, env NSHIFT_TIMEOUT_MS). */
   timeoutMs?: number;
-  /** Maximum number of concurrent upstream requests from this client (default 4, env EXAMPLE_MAX_CONCURRENCY). */
+  /** Maximum number of concurrent upstream requests from this client (default 4, env NSHIFT_MAX_CONCURRENCY). */
   maxConcurrency?: number;
-  /** Largest successful response body read, in bytes (default 10 MB, env EXAMPLE_MAX_RESPONSE_BYTES). */
+  /** Largest successful response body read, in bytes (default 10 MB, env NSHIFT_MAX_RESPONSE_BYTES). */
   maxResponseBytes?: number;
   /** Total attempts for idempotent GETs on 429/502/503/504 and transient network errors (default 3). */
   maxAttempts?: number;
@@ -30,7 +37,7 @@ export interface ExampleClientOptions {
    * the response is returned to the caller instead.
    */
   retryBudgetMs?: number;
-  /** Allow a base URL outside UPSTREAM_HOST_SUFFIXES (env EXAMPLE_ALLOW_CUSTOM_BASE_URL=true). */
+  /** Allow a base URL outside UPSTREAM_HOST_SUFFIXES (env NSHIFT_ALLOW_CUSTOM_BASE_URL=true). */
   allowCustomBaseUrl?: boolean;
   /** Injectable for tests. */
   sleep?: (ms: number) => Promise<void>;
@@ -40,15 +47,26 @@ export type QueryValue = string | number | boolean | null | undefined;
 
 type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
 
-/** Header that carries the API key. Change it to match the upstream API; error text redaction follows it. */
-export const API_KEY_HEADER = 'X-API-Key';
+/**
+ * Header that carries the credential: HTTP Basic with the API key's id and secret. Error text redaction follows it.
+ */
+export const API_KEY_HEADER = 'Authorization';
+
+/** nShift Delivery's REST API (formerly Unifaun Online). Test accounts use the same host. */
+export const DEFAULT_BASE_URL = 'https://api.unifaun.com/rs-extapi/v1';
 
 /**
- * Hosts the API key may be sent to (exact host or any subdomain), e.g.
- * ['api.vendor.com']. Empty: any https host. Loopback http is always allowed
- * for local mocks.
+ * Hosts the credential may be sent to (exact host or any subdomain). Loopback http is always allowed for local mocks.
  */
-export const UPSTREAM_HOST_SUFFIXES: readonly string[] = [];
+export const UPSTREAM_HOST_SUFFIXES: readonly string[] = ['api.unifaun.com'];
+
+/**
+ * POST requests a read-only tool may make: they read and change nothing. A price lookup (POST /prices) and the
+ * price history (POST /prices/history) only answer prices, and POST /shipments/{id}/pdfs makes fresh copies of a
+ * printed shipment's documents (nShift keeps generated documents for one hour). Every other POST, PUT, PATCH and
+ * DELETE is refused to a read-only tool.
+ */
+export const READ_ONLY_POSTS: readonly RegExp[] = [/^\/prices$/, /^\/prices\/history$/, /^\/shipments\/[^/]+\/pdfs$/];
 
 export const DEFAULT_MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
 const MAX_RESPONSE_BYTES_LIMIT = 100 * 1024 * 1024;
@@ -104,6 +122,13 @@ export interface UpstreamClient {
   get<T>(path: string, query?: Record<string, QueryValue>): Promise<T>;
   post<T>(path: string, body?: unknown, query?: Record<string, QueryValue>): Promise<T>;
   patch<T>(path: string, body?: unknown): Promise<T>;
+  put<T>(path: string, body?: unknown): Promise<T>;
+  delete<T>(path: string): Promise<T>;
+  /**
+   * A hash that stands for the account the client works on (src/nshift/guards.ts keys its repeat guard by it).
+   * Never the credential itself, and never output.
+   */
+  readonly bookingScope?: string;
 }
 
 /**
@@ -117,8 +142,13 @@ export function readOnlyClient(client: UpstreamClient, toolName: string): Upstre
   };
   return {
     get: (path, query) => client.get(path, query),
-    post: refuse('POST'),
+    post: async <T>(path: string, body?: unknown, query?: Record<string, QueryValue>): Promise<T> => {
+      if (!READ_ONLY_POSTS.some(pattern => pattern.test(path))) return refuse('POST')() as Promise<T>;
+      return client.post<T>(path, body, query);
+    },
     patch: refuse('PATCH'),
+    put: refuse('PUT'),
+    delete: refuse('DELETE'),
   };
 }
 
@@ -135,9 +165,11 @@ export function readOnlyClient(client: UpstreamClient, toolName: string): Upstre
  * errors raised by the client, and the audit and tool results of calls
  * made through it, are redacted with it.
  */
-export class ExampleClient implements UpstreamClient {
+export class NshiftClient implements UpstreamClient {
   readonly redactor: SecretRedactor;
-  private readonly apiKey?: string;
+  readonly bookingScope?: string;
+  private readonly apiKeyId?: string;
+  private readonly apiKeySecret?: string;
   readonly baseUrl?: string;
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
@@ -148,30 +180,37 @@ export class ExampleClient implements UpstreamClient {
   private readonly semaphore: Semaphore;
   private readonly sleep: (ms: number) => Promise<void>;
 
-  constructor(options: ExampleClientOptions = {}) {
+  constructor(options: NshiftClientOptions = {}) {
     const credentialEnv = options.credentialEnv ?? process.env;
-    this.apiKey = options.apiKey ?? readEnvString('EXAMPLE_API_KEY', credentialEnv);
-    this.redactor = new SecretRedactor().addHeader(API_KEY_HEADER).addSecret(this.apiKey);
-    const baseUrl = options.baseUrl ?? readEnvString('EXAMPLE_BASE_URL', credentialEnv);
+    this.apiKeyId = options.apiKeyId ?? readEnvString('NSHIFT_API_KEY_ID', credentialEnv);
+    this.apiKeySecret = options.apiKeySecret ?? readEnvString('NSHIFT_API_KEY_SECRET', credentialEnv);
+    this.redactor = new SecretRedactor().addHeader(API_KEY_HEADER).addSecret(this.apiKeySecret).addSecret(this.apiKeyId);
+    if (this.apiKeyId && this.apiKeySecret) {
+      // The Basic value is derived from both: matched whole only.
+      this.redactor.addDerived(basicValue(this.apiKeyId, this.apiKeySecret));
+      // A key derivation, not a plain hash: the scope cannot be turned back into the key by guessing.
+      this.bookingScope = scryptSync(`${this.apiKeyId}:${this.apiKeySecret}`, 'nshift-booking-scope', 32, { N: 1024 }).toString('hex');
+    }
+    const baseUrl = options.baseUrl ?? readEnvString('NSHIFT_BASE_URL', credentialEnv) ?? DEFAULT_BASE_URL;
     if (baseUrl !== undefined) {
       this.baseUrl = trimTrailingSlash(baseUrl);
       assertSafeBaseUrl(
         this.baseUrl,
-        options.allowCustomBaseUrl ?? readEnvBoolean('EXAMPLE_ALLOW_CUSTOM_BASE_URL', false),
+        options.allowCustomBaseUrl ?? readEnvBoolean('NSHIFT_ALLOW_CUSTOM_BASE_URL', false),
       );
     }
     this.fetchImpl = options.fetchImpl ?? fetch;
-    this.timeoutMs = intOption('timeoutMs', options.timeoutMs, 'EXAMPLE_TIMEOUT_MS', 30_000, 1, MAX_TIMER_MS);
+    this.timeoutMs = intOption('timeoutMs', options.timeoutMs, 'NSHIFT_TIMEOUT_MS', 30_000, 1, MAX_TIMER_MS);
     this.maxResponseBytes = intOption(
       'maxResponseBytes',
       options.maxResponseBytes,
-      'EXAMPLE_MAX_RESPONSE_BYTES',
+      'NSHIFT_MAX_RESPONSE_BYTES',
       DEFAULT_MAX_RESPONSE_BYTES,
       1,
       MAX_RESPONSE_BYTES_LIMIT,
     );
     this.semaphore = new Semaphore(
-      intOption('maxConcurrency', options.maxConcurrency, 'EXAMPLE_MAX_CONCURRENCY', 4, 1, 64),
+      intOption('maxConcurrency', options.maxConcurrency, 'NSHIFT_MAX_CONCURRENCY', 4, 1, 64),
     );
     this.maxAttempts = intOption('maxAttempts', options.maxAttempts, undefined, 3, 1, 10);
     this.retryBaseDelayMs = intOption('retryBaseDelayMs', options.retryBaseDelayMs, undefined, 500, 0, 60_000);
@@ -191,9 +230,17 @@ export class ExampleClient implements UpstreamClient {
     return this.request<T>('PATCH', this.buildUrl(path), body);
   }
 
+  async put<T>(path: string, body?: unknown): Promise<T> {
+    return this.request<T>('PUT', this.buildUrl(path), body);
+  }
+
+  async delete<T>(path: string): Promise<T> {
+    return this.request<T>('DELETE', this.buildUrl(path));
+  }
+
   buildUrl(path: string, query?: Record<string, QueryValue>): string {
     if (!this.baseUrl) {
-      throw new Error('Missing EXAMPLE_BASE_URL. Set it in the MCP server environment.');
+      throw new Error('Missing NSHIFT_BASE_URL. Set it in the MCP server environment.');
     }
     const normalizedPath = path.startsWith('/') ? path : `/${path}`;
     const url = new URL(`${this.baseUrl}${normalizedPath}`);
@@ -209,17 +256,20 @@ export class ExampleClient implements UpstreamClient {
   }
 
   private headers(): Record<string, string> {
-    if (!this.apiKey) {
-      throw new Error('Missing EXAMPLE_API_KEY. Set it in the MCP server environment.');
+    if (!this.apiKeyId) {
+      throw new Error('Missing NSHIFT_API_KEY_ID. Set it in the MCP server environment.');
+    }
+    if (!this.apiKeySecret) {
+      throw new Error('Missing NSHIFT_API_KEY_SECRET. Set it in the MCP server environment.');
     }
     return {
       Accept: 'application/json',
       'User-Agent': USER_AGENT,
-      [API_KEY_HEADER]: this.apiKey,
+      [API_KEY_HEADER]: `Basic ${basicValue(this.apiKeyId, this.apiKeySecret)}`,
     };
   }
 
-  private async request<T>(method: HttpMethod, url: string, body?: unknown): Promise<T> {
+  private async request<T>(method: HttpMethod, url: string, body?: unknown, onHeaders?: (headers: Headers) => void, once = false): Promise<T> {
     const headers = this.headers();
     const init: RequestInit = { method, headers };
     if (body !== undefined) {
@@ -227,7 +277,7 @@ export class ExampleClient implements UpstreamClient {
       init.body = JSON.stringify(body);
     }
 
-    return this.execute(method, url, init, async response => {
+    return this.execute(method, url, init, once, async response => {
       if (isRedirect(response.status)) {
         await discardBody(response);
         throw new UpstreamRedirectError(this.redactor.redact(redirectRefusedMessage(response, method, url)), {
@@ -237,16 +287,21 @@ export class ExampleClient implements UpstreamClient {
       }
 
       if (!response.ok) {
-        // The body is the vendor's text: it is never read into an error, a result or an audit record.
-        await discardBody(response);
-        throw new ExampleHttpError({
+        // The body is the vendor's text. Only a 422 is read, and only its field errors are kept, in a fixed form
+        // (src/nshift/field-errors.ts); every other error body is discarded unread. Never in an audit record.
+        const fieldErrors = response.status === 422 ? await readFieldErrors(response, this.redactor) : [];
+        if (response.status !== 422) await discardBody(response);
+        throw new NshiftHttpError({
           status: response.status,
           url: describeUrl(url),
           retryAfter: response.headers.get('retry-after') ?? undefined,
           requestId: requestIdFrom(response.headers),
+          fieldErrors,
+          fieldErrorsText: fieldErrorsText(fieldErrors),
         });
       }
 
+      onHeaders?.(response.headers);
       return (await readResponseBody(response, this.maxResponseBytes)) as T;
     });
   }
@@ -261,9 +316,10 @@ export class ExampleClient implements UpstreamClient {
     method: HttpMethod,
     url: string,
     init: RequestInit,
+    once: boolean,
     handle: (response: Response) => Promise<R>,
   ): Promise<R> {
-    const maxAttempts = method === 'GET' ? this.maxAttempts : 1;
+    const maxAttempts = method === 'GET' && !once ? this.maxAttempts : 1;
     let slept = 0;
 
     for (let attempt = 1; ; attempt += 1) {
@@ -329,12 +385,12 @@ export class ExampleClient implements UpstreamClient {
   // Our own words with the method only: the address is configuration and is not quoted.
   private transportError(method: HttpMethod, _url: string, error: unknown): Error {
     if (isTimeoutError(error)) {
-      return new Error(this.redactor.redact(`Example API request timed out after ${this.timeoutMs} ms (${method}).`));
+      return new Error(this.redactor.redact(`nShift API request timed out after ${this.timeoutMs} ms (${method}).`));
     }
     // Only a system error code (ECONNREFUSED, ENOTFOUND, ...) from the cause, never its message.
     const code = (error instanceof Error ? (error.cause as { code?: unknown } | undefined)?.code : undefined) ?? undefined;
     const shown = typeof code === 'string' && SHOWN_NETWORK_CODES.has(code) ? ` (${code})` : '';
-    return new Error(this.redactor.redact(`Network error calling the Example API (${method})${shown}.`), { cause: error });
+    return new Error(this.redactor.redact(`Network error calling the nShift API (${method})${shown}.`), { cause: error });
   }
 }
 
@@ -392,8 +448,8 @@ function isRedirect(status: number): boolean {
 /** The redirect's Location is the vendor's text and is never quoted; only the status and our own request. */
 function redirectRefusedMessage(response: Response, method: HttpMethod, _url: string): string {
   return (
-    `Example API responded with a redirect (HTTP ${response.status}) for ${method}; ` +
-    'redirects are not followed. Check EXAMPLE_BASE_URL.'
+    `nShift API responded with a redirect (HTTP ${response.status}) for ${method}; ` +
+    'redirects are not followed. Check NSHIFT_BASE_URL.'
   );
 }
 
@@ -460,6 +516,24 @@ async function readUpTo(response: Response, limit: number): Promise<{ bytes: Uin
   return { bytes, exceeded };
 }
 
+/** The field errors of a 422 body (at most MAX_BODY_BYTES read), or none when it cannot be read or parsed. */
+async function readFieldErrors(response: Response, redactor: SecretRedactor): Promise<FieldError[]> {
+  try {
+    const { bytes } = await readUpTo(response, MAX_BODY_BYTES);
+    const text = new TextDecoder().decode(bytes);
+    let body: unknown;
+    try {
+      body = JSON.parse(text) as unknown;
+    } catch {
+      return [];
+    }
+    return fieldErrorsFrom(body, value => redactor.redact(value));
+  } catch {
+    await discardBody(response);
+    return [];
+  }
+}
+
 async function discardBody(response: Response): Promise<void> {
   try {
     await response.body?.cancel();
@@ -473,7 +547,7 @@ async function readResponseBody(response: Response, maxBytes: number): Promise<u
   const declared = Number(response.headers.get('content-length') ?? 0);
   if (Number.isFinite(declared) && declared > maxBytes) {
     await discardBody(response);
-    throw new Error(`Example API response of ${declared} bytes exceeds the ${maxBytes} byte limit (EXAMPLE_MAX_RESPONSE_BYTES).`);
+    throw new Error(`nShift API response of ${declared} bytes exceeds the ${maxBytes} byte limit (NSHIFT_MAX_RESPONSE_BYTES).`);
   }
   let read: { bytes: Uint8Array; exceeded: boolean };
   try {
@@ -484,11 +558,11 @@ async function readResponseBody(response: Response, maxBytes: number): Promise<u
     if (isTimeoutError(error) || isTransientNetworkError(error)) {
       throw error;
     }
-    throw new Error('The Example API response could not be read.');
+    throw new Error('The nShift API response could not be read.');
   }
   const { bytes, exceeded } = read;
   if (exceeded) {
-    throw new Error(`Example API response exceeds the ${maxBytes} byte limit (EXAMPLE_MAX_RESPONSE_BYTES).`);
+    throw new Error(`nShift API response exceeds the ${maxBytes} byte limit (NSHIFT_MAX_RESPONSE_BYTES).`);
   }
   const text = new TextDecoder().decode(bytes);
   if (!text) {
@@ -505,6 +579,11 @@ async function readResponseBody(response: Response, maxBytes: number): Promise<u
   }
 }
 
+/** The Basic credential: base64 of `user:key`. */
+function basicValue(user: string, key: string): string {
+  return Buffer.from(`${user}:${key}`, 'utf8').toString('base64');
+}
+
 function trimTrailingSlash(value: string): string {
   let end = value.length;
   while (end > 0 && value[end - 1] === '/') {
@@ -518,11 +597,11 @@ function assertSafeBaseUrl(baseUrl: string, allowCustomHost: boolean): void {
   try {
     parsed = new URL(baseUrl);
   } catch {
-    throw new ConfigError('EXAMPLE_BASE_URL is not a valid URL.');
+    throw new ConfigError('NSHIFT_BASE_URL is not a valid URL.');
   }
 
   if (parsed.username || parsed.password || baseUrl.includes('?') || baseUrl.includes('#')) {
-    throw new ConfigError('EXAMPLE_BASE_URL must not contain credentials, a query string or a fragment.');
+    throw new ConfigError('NSHIFT_BASE_URL must not contain credentials, a query string or a fragment.');
   }
 
   if (isLocalHost(parsed.hostname) && (parsed.protocol === 'http:' || parsed.protocol === 'https:')) {
@@ -547,8 +626,8 @@ function assertSafeBaseUrl(baseUrl: string, allowCustomHost: boolean): void {
 
   // The host is not quoted: it is a configuration value.
   throw new ConfigError(
-    `Refusing to send the API key to that host: EXAMPLE_BASE_URL must be on ${UPSTREAM_HOST_SUFFIXES.join(', ')}. ` +
-      'Set EXAMPLE_ALLOW_CUSTOM_BASE_URL=true to allow another host.',
+    `Refusing to send the API key to that host: NSHIFT_BASE_URL must be on ${UPSTREAM_HOST_SUFFIXES.join(', ')}. ` +
+      'Set NSHIFT_ALLOW_CUSTOM_BASE_URL=true to allow another host.',
   );
 }
 
